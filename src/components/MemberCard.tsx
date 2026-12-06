@@ -1,0 +1,43 @@
+type MemberCardProps = {
+    name: string;
+    gender: string;
+    dob: string;
+    onDelete: () => void;
+    onEdit: () => void;
+};
+
+export default function MemberCard({
+    name,
+    gender,
+    dob,
+    onDelete,
+    onEdit,
+}: MemberCardProps) {
+    return (
+        <div className="border rounded-lg p-4 mb-3 bg-gray-50 shadow-sm">
+            <h3 className="text-lg font-bold text-blue-900">
+                {name}
+            </h3>
+
+            <p>Gender: {gender}</p>
+            <p>Date of Birth: {dob}</p>
+            
+
+            <div className="mt-2 flex gap-2">
+                <button
+                    onClick={onEdit}
+                    className="bg-blue-500 text-white px-3 py-1 rounded"
+                >
+                    Edit
+                </button>
+
+                <button
+                    onClick={onDelete}
+                    className="bg-red-500 text-white px-3 py-1 rounded"
+                >
+                    Delete
+                </button>
+            </div>
+        </div>
+    );
+}
