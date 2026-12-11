@@ -5,98 +5,79 @@ import Header from "../components/Header";
 import AddMemberForm from "../components/AddMemberForm";
 import FamilyTree from "../components/FamilyTree";
 import FamilyGraph from "../components/FamilyGraph";
-import {
-  createEmptyFamilyData,
-} from "@/utils/genealogyEngineV2";
-
-import {
-  addParentLink,
-  addChildLink,
-  addSpouseLink,
-} from "@/utils/genealogyEngineV2";
-
 import HomePage from "../components/HomePage";
 import PostsPage from "../components/PostsPage";
 import MessagesPage from "../components/MessagesPage";
 
+import {
+  FamilyDataV2,
+  createEmptyFamilyData,
+  normalizeData,
+  migrateLegacy,
+} from "../utils/genealogyEngineV2";
+
+// ONE place where the family is saved in the browser
+const STORAGE_KEY = "namvamsam_family_v2";
+
 export default function Home() {
-  const [members, setMembers] = useState<any[]>([]);
-  const [relationships, setRelationships] = useState<any[]>([]);
-  const [familyDataV2, setFamilyDataV2] =
-    useState(
-      createEmptyFamilyData()
-    );
-  const [advancedMode, setAdvancedMode] =
-    useState(false);
-  const [activeTab, setActiveTab] =
-    useState("family");
-  const [showOnboarding, setShowOnboarding] =
-    useState(false);
-  const [showNextStep, setShowNextStep] =
-    useState(false);
+  const [data, setData] = useState<FamilyDataV2>(createEmptyFamilyData());
+  const [loaded, setLoaded] = useState(false);
+  const [advancedMode, setAdvancedMode] = useState(false);
+  const [activeTab, setActiveTab] = useState("family");
 
-
+  // ---- load once --------------------------------------------------
   useEffect(() => {
+    const load = () => {
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY);
 
-    const savedMembers =
-      localStorage.getItem("members");
+        if (saved) {
+          setData(normalizeData(JSON.parse(saved)));
+        } else {
+          // first run after the upgrade: convert the OLD saved data once
+          const oldMembers = localStorage.getItem("members");
+          const oldRelationships = localStorage.getItem("relationships");
+          if (oldMembers && oldMembers !== "[]") {
+            setData(
+              migrateLegacy(
+                JSON.parse(oldMembers),
+                oldRelationships ? JSON.parse(oldRelationships) : []
+              )
+            );
+          }
+        }
+      } catch {
+        // damaged or blocked storage: just start empty
+      }
+      setLoaded(true);
+    };
 
-    const savedRelationships =
-      localStorage.getItem("relationships");
-
-
-    console.log("Loaded Members", savedMembers);
-    console.log(
-      "Loaded Relationships",
-      savedRelationships
-    );
-
-    if (
-      savedMembers &&
-      savedMembers !== "[]"
-    ) {
-      setMembers(JSON.parse(savedMembers));
-    }
-
-    if (
-      savedRelationships &&
-      savedRelationships !== "[]"
-    ) {
-      setRelationships(
-        JSON.parse(savedRelationships)
-      );
-    }
+    // run right after the first paint (browser storage does not exist on the server)
+    const timer = setTimeout(load, 0);
+    return () => clearTimeout(timer);
   }, []);
+
+  // ---- save on every change (but only AFTER loading finished) -------
   useEffect(() => {
-    console.log("Saving Members", members);
+    if (!loaded) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch {
+      // storage full or blocked: ignore
+    }
+  }, [data, loaded]);
 
-    localStorage.setItem(
-      "members",
-      JSON.stringify(members)
-    );
-  }, [members]);
-  useEffect(() => {
-    console.log(
-      "Saving Relationships",
-      relationships
-    );
+  const memberCount = data.persons.length;
+  const relationCount = data.parentLinks.length + data.spouseLinks.length;
 
-    localStorage.setItem(
-      "relationships",
-      JSON.stringify(relationships)
-    );
-  }, [relationships]);
-
-  console.log("Members", members);
-  console.log("Relationships", relationships);
-  console.log("V2", familyDataV2);
+  const navClass = (tab: string) =>
+    activeTab === tab ? "text-blue-600 font-bold" : "text-gray-500";
 
   return (
     <>
       <Header />
-      <main className="min-h-screen bg-blue-50 flex flex-col items-center px-3 py-4">
+      <main className="min-h-screen bg-blue-50 flex flex-col items-center px-3 py-4 pb-24">
         <div className="text-center mt-4">
-
           <h2 className="text-xl font-bold text-gray-800">
             Build Your Family Legacy
           </h2>
@@ -104,276 +85,163 @@ export default function Home() {
           <p className="text-sm text-gray-500 mt-1">
             Preserve family history for future generations.
           </p>
-
         </div>
+
         <div className="mt-4 grid grid-cols-2 gap-3 w-full max-w-xs">
-
           <div className="bg-white rounded-xl shadow p-3 text-center">
-
             <div className="text-2xl font-bold text-blue-700">
-              {members.length}
+              {memberCount}
             </div>
-
-            <div className="text-sm text-gray-500">
-              Members
-            </div>
-
+            <div className="text-sm text-gray-500">Members</div>
           </div>
 
           <div className="bg-white rounded-xl shadow p-3 text-center">
-
             <div className="text-2xl font-bold text-green-700">
-              {relationships.length}
+              {relationCount}
             </div>
-
-            <div className="text-sm text-gray-500">
-              Relations
-            </div>
-
+            <div className="text-sm text-gray-500">Relations</div>
           </div>
-
         </div>
 
         <div className="mt-4 w-full">
+          {activeTab === "home" && <HomePage membersCount={memberCount} />}
+          {activeTab === "posts" && <PostsPage />}
+          {activeTab === "messages" && <MessagesPage />}
 
-          {activeTab === "home" && (
-            <HomePage
-              membersCount={members.length}
-            />
-          )}
-          {activeTab === "posts" && (
-            <PostsPage />
-          )}
-          {activeTab === "messages" && (
-            <MessagesPage />
-          )}
-
-          {activeTab === "family" && (
-
-            members.length === 0 ? (
-
-              <div className="bg-white rounded-2xl shadow-lg p-6 mt-4 w-full max-w-md">
-
+          {activeTab === "family" &&
+            (!loaded ? (
+              <p className="text-center text-gray-500 mt-8">Loading...</p>
+            ) : memberCount === 0 ? (
+              <div className="bg-white rounded-2xl shadow-lg p-6 mt-4 w-full max-w-md mx-auto">
                 <h2 className="text-2xl font-bold text-center mb-2">
                   🌳 Welcome to NamVamsam
                 </h2>
 
                 <p className="text-center text-gray-500 mb-6">
-                  Let's start with you.
+                  Let&apos;s start with you.
                 </p>
 
                 <AddMemberForm
-                  members={members}
-                  setMembers={setMembers}
-                  relationships={relationships}
-                  setRelationships={setRelationships}
+                  data={data}
+                  setData={setData}
                   setActiveTab={setActiveTab}
-                  familyDataV2={familyDataV2}
-                  setFamilyDataV2={setFamilyDataV2}
                 />
-
-
               </div>
-
             ) : (
-
               <>
                 {advancedMode && (
-                  <AddMemberForm
-                    members={members}
-                    setMembers={setMembers}
-                    relationships={relationships}
-                    setRelationships={setRelationships}
-                    setActiveTab={setActiveTab}
-                    familyDataV2={familyDataV2}
-                    setFamilyDataV2={setFamilyDataV2}
-                  />
+                  <div className="flex justify-center mb-4">
+                    <AddMemberForm
+                      data={data}
+                      setData={setData}
+                      setActiveTab={setActiveTab}
+                    />
+                  </div>
                 )}
-                <div className="flex justify-center mb-4">
 
+                <div className="flex justify-center mb-4">
                   <button
-                    onClick={() =>
-                      setActiveTab("showTree")
-                    }
+                    onClick={() => setActiveTab("showTree")}
                     className="bg-green-700 hover:bg-green-800 text-white px-6 py-3 rounded-xl shadow font-semibold"
                   >
                     🌳 Show Tree
                   </button>
-
                 </div>
 
+                <FamilyTree data={data} setData={setData} />
 
-                <FamilyTree
-                  relationships={relationships}
-                  members={members}
-                  setMembers={setMembers}
-                  setRelationships={setRelationships}
-
-                  familyDataV2={familyDataV2}
-                  setFamilyDataV2={setFamilyDataV2}
-                />
-                {members.length === 1 && (
-
-                  <div className="bg-blue-100 border border-blue-300 rounded-xl p-4 mb-4">
-
+                {memberCount === 1 && (
+                  <div className="bg-blue-100 border border-blue-300 rounded-xl p-4 mt-4">
                     <h3 className="font-bold text-blue-900">
-                      👋 Welcome {members[0].name}
+                      👋 Welcome {data.persons[0].name}
                     </h3>
 
                     <p className="text-blue-700 mt-2">
-                      Great start! Now add your father or mother to begin building your family tree.
+                      Great start! Now add your father or mother (or anyone
+                      else) using the buttons above to begin building your
+                      family tree.
                     </p>
-
                   </div>
-
                 )}
-
               </>
-
-            )
-
-          )}
+            ))}
 
           {activeTab === "settings" && (
-
             <div className="text-center mt-6">
-
-              <h2 className="text-xl font-bold">
-                Settings
-              </h2>
+              <h2 className="text-xl font-bold">Settings</h2>
 
               <button
-                onClick={() =>
-                  setAdvancedMode(
-                    !advancedMode
-                  )
-                }
+                onClick={() => setAdvancedMode(!advancedMode)}
                 className="mt-4 bg-gray-700 text-white px-5 py-3 rounded-xl shadow"
               >
-                {
-                  advancedMode
-                    ? "❌ Hide Advanced Tools"
-                    : "⚙️ Show Advanced Tools"
-                }
+                {advancedMode
+                  ? "❌ Hide Advanced Tools"
+                  : "⚙️ Show Advanced Tools"}
               </button>
-              <button
-                onClick={() => {
 
-                  const confirmed =
-                    confirm(
-                      "Delete all family data?"
-                    );
+              <div>
+                <button
+                  onClick={() => {
+                    const confirmed = window.confirm("Delete all family data?");
+                    if (!confirmed) return;
 
-                  if (!confirmed) return;
+                    try {
+                      localStorage.removeItem(STORAGE_KEY);
+                      localStorage.removeItem("members");
+                      localStorage.removeItem("relationships");
+                    } catch {
+                      // ignore
+                    }
 
-                  localStorage.removeItem(
-                    "members"
-                  );
-
-                  localStorage.removeItem(
-                    "relationships"
-                  );
-
-                  setMembers([]);
-                  setRelationships([]);
-
-                  setFamilyDataV2(
-                    createEmptyFamilyData()
-                  );
-
-                  setActiveTab("family");
-
-                }}
-
-                className="mt-4 bg-red-600 text-white px-5 py-3 rounded-xl shadow"
-              >
-                🗑 Clear Family Data
-              </button>
+                    setData(createEmptyFamilyData());
+                    setActiveTab("family");
+                  }}
+                  className="mt-4 bg-red-600 text-white px-5 py-3 rounded-xl shadow"
+                >
+                  🗑 Clear Family Data
+                </button>
+              </div>
             </div>
-
           )}
+
           {activeTab === "showTree" && (
-
             <div className="mt-4">
-
-              <FamilyGraph
-                members={members}
-                relationships={relationships}
-              />
+              <FamilyGraph data={data} />
 
               <div className="text-center mt-6">
-
                 <button
-                  onClick={() =>
-                    setActiveTab("family")
-                  }
+                  onClick={() => setActiveTab("family")}
                   className="bg-blue-700 text-white px-5 py-3 rounded-xl"
                 >
                   ← Back To Family
                 </button>
-
               </div>
-
             </div>
-
           )}
-
         </div>
-        <div className="fixed bottom-0 left-0 right-0 bg-white border-t shadow-lg flex justify-around py-3">
 
-          <button
-            onClick={() => setActiveTab("home")}
-            className={
-              activeTab === "home"
-                ? "text-blue-600 font-bold"
-                : "text-gray-500"
-            }
-          >
+        <div className="fixed bottom-0 left-0 right-0 bg-white border-t shadow-lg flex justify-around py-3">
+          <button onClick={() => setActiveTab("home")} className={navClass("home")}>
             🏠 Home
           </button>
-          <button
-            onClick={() => setActiveTab("posts")}
-            className={
-              activeTab === "home"
-                ? "text-blue-600 font-bold"
-                : "text-gray-500"
-            }
-          >
+          <button onClick={() => setActiveTab("posts")} className={navClass("posts")}>
             📢 Posts
           </button>
           <button
             onClick={() => setActiveTab("messages")}
-            className={
-              activeTab === "home"
-                ? "text-blue-600 font-bold"
-                : "text-gray-500"
-            }
+            className={navClass("messages")}
           >
             💬 Messages
           </button>
-
-          <button
-            onClick={() => setActiveTab("family")}
-            className={
-              activeTab === "family"
-                ? "text-blue-600 font-bold"
-                : "text-gray-500"
-            }
-          >
+          <button onClick={() => setActiveTab("family")} className={navClass("family")}>
             🌳 Family
           </button>
-
           <button
             onClick={() => setActiveTab("settings")}
-            className={
-              activeTab === "settings"
-                ? "text-blue-600 font-bold"
-                : "text-gray-500"
-            }
+            className={navClass("settings")}
           >
             ⚙️ Settings
           </button>
-
         </div>
       </main>
     </>

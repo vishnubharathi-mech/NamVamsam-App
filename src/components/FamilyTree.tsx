@@ -1,1242 +1,558 @@
 "use client";
-import { useEffect } from "react";
-import { useState } from "react";
 
-
-
+import { useEffect, useMemo, useState } from "react";
 
 import {
-    addParentLink,
-    addSpouseLink,
-    addSiblingLinks,
-} from "../utils/genealogyEngineV2";
-
-import {
-    getParents as getParentsV2,
-    getChildren as getChildrenV2,
-    getSpouses as getSpousesV2,
-    getGrandParents as getGrandParentsV2,
-    getAncestors as getAncestorsV2,
-    getDescendants as getDescendantsV2,
+    FamilyDataV2,
+    Gender,
+    Person,
+    RelativeKind,
+    addRelative,
+    updatePerson,
+    deletePerson,
+    getParents,
+    getChildren,
+    getSpouses,
+    getSiblings,
+    getGrandParents,
+    getGrandChildren,
     getUncles,
     getAunts,
     getCousins,
-    getSiblings,
+    getAncestors,
+    getDescendants,
+    isHalfSibling,
 } from "../utils/genealogyEngineV2";
 
-import {
-    getRootMembersV2,
-    buildFamilyNodeV2,
-    FamilyNodeV2
-} from "../utils/genealogyTreeV2";
-function TreeNode({
+import { buildForest, FamilyNodeV2 } from "../utils/genealogyTreeV2";
+
+// ---------------------------------------------------------------------
+// One branch of the tree
+// ---------------------------------------------------------------------
+
+function TreeBranch({
     node,
-    members,
+    selectedId,
     onSelect,
 }: {
     node: FamilyNodeV2;
-    members: any[];
-    onSelect: (member: any) => void;
+    selectedId: string | null;
+    onSelect: (id: string) => void;
 }) {
+    const { person } = node;
+    const isSelected = person.id === selectedId;
+
     return (
-        <div className="flex flex-col items-center">
+        <li>
             <div
-                onClick={() => {
-                    const member =
-                        members.find(
-                            (m) => m.name === node.name
-                        );
-
-                    onSelect(member);
-                }}
-                className="min-w-[140px] border-2 border-blue-300 rounded-xl bg-gradient-to-b from-blue-50 to-blue-100 px-4 py-3 shadow-md hover:shadow-lg transition cursor-pointer"
+                onClick={() => onSelect(person.id)}
+                className={`inline-block min-w-[140px] border-2 rounded-xl px-4 py-3 shadow-md hover:shadow-lg transition cursor-pointer ${person.placeholder
+                        ? "border-dashed border-yellow-500 bg-yellow-50"
+                        : "bg-gradient-to-b from-blue-50 to-blue-100"
+                    } ${isSelected
+                        ? "border-green-600 ring-2 ring-green-300"
+                        : person.placeholder
+                            ? ""
+                            : "border-blue-300"
+                    }`}
             >
-                <div className="font-bold">
-                    {node.name}
-                </div>
+                <div className="font-bold">{person.name}</div>
 
-                {node.spouse && (
-                    <div className="text-pink-600">
-                        ❤️ {node.spouse}
+                {person.dob && (
+                    <div className="text-xs text-gray-500">b. {person.dob}</div>
+                )}
+
+                {node.spouses.map((spouse) => (
+                    <div
+                        key={spouse.id}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            onSelect(spouse.id);
+                        }}
+                        className="text-pink-600 text-sm hover:underline"
+                    >
+                        ❤️ {spouse.name}
+                    </div>
+                ))}
+
+                {node.childrenShownElsewhere && (
+                    <div className="text-[10px] text-gray-500 mt-1">
+                        more children shown under the spouse&apos;s family
                     </div>
                 )}
             </div>
 
             {node.children.length > 0 && (
-                <>
-                    {/* Vertical connector */}
-
-                    <div className="w-[2px] h-6 bg-gray-500"></div>
-
-                    {/* Horizontal connector */}
-
-                    <div className="flex flex-col items-center">
-                        <div
-                            className="h-[2px] bg-gray-500"
-                            style={{
-                                width: `${Math.max(
-                                    node.children.length * 120,
-                                    120
-                                )}px`,
-                            }}
+                <ul>
+                    {node.children.map((child) => (
+                        <TreeBranch
+                            key={child.person.id}
+                            node={child}
+                            selectedId={selectedId}
+                            onSelect={onSelect}
                         />
-
-                        <div className="flex gap-8 justify-center mt-4">
-                            {node.children.map(
-                                (child, index) => (
-                                    <div
-                                        key={index}
-                                        className="flex flex-col items-center"
-                                    >
-                                        <div className="w-[2px] h-6 bg-gray-500"></div>
-
-                                        <TreeNode
-                                            node={child}
-                                            members={members}
-                                            onSelect={onSelect}
-                                        />
-                                    </div>
-                                )
-                            )}
-                        </div>
-                    </div>
-                </>
+                    ))}
+                </ul>
             )}
+        </li>
+    );
+}
 
+// ---------------------------------------------------------------------
+// A small list of relatives (names are clickable)
+// ---------------------------------------------------------------------
+
+function RelativesList({
+    title,
+    people,
+    onSelect,
+    halfOf,
+    data,
+}: {
+    title: string;
+    people: Person[];
+    onSelect: (id: string) => void;
+    halfOf?: string;
+    data: FamilyDataV2;
+}) {
+    if (people.length === 0) return null;
+
+    return (
+        <div className="mt-3">
+            <strong>{title}:</strong>
+            <ul className="ml-4 list-disc">
+                {people.map((p) => (
+                    <li key={p.id}>
+                        <button
+                            onClick={() => onSelect(p.id)}
+                            className="text-blue-700 hover:underline text-left"
+                        >
+                            {p.name}
+                        </button>
+                        {halfOf && isHalfSibling(halfOf, p.id, data.parentLinks) && (
+                            <span className="text-xs text-gray-500"> (half)</span>
+                        )}
+                    </li>
+                ))}
+            </ul>
         </div>
     );
 }
 
-
-// 👇 MAIN COMPONENT STARTS HERE
+// ---------------------------------------------------------------------
+// Main component
+// ---------------------------------------------------------------------
 
 type Props = {
-    members: any[];
-    relationships: any[];
-    setMembers: any;
-    setRelationships: any;
-
-    familyDataV2: any;
-    setFamilyDataV2: any;
+    data: FamilyDataV2;
+    setData: (data: FamilyDataV2) => void;
 };
 
+type ModalState =
+    | { mode: "add"; kind: RelativeKind }
+    | { mode: "edit" }
+    | null;
 
+const ADD_BUTTONS: { kind: RelativeKind; label: string; color: string }[] = [
+    { kind: "Father", label: "➕ Father", color: "bg-blue-500" },
+    { kind: "Mother", label: "➕ Mother", color: "bg-pink-500" },
+    { kind: "Spouse", label: "❤️ Spouse", color: "bg-green-500" },
+    { kind: "Child", label: "👶 Child", color: "bg-purple-500" },
+    { kind: "Brother", label: "👦 Brother", color: "bg-orange-500" },
+    { kind: "Sister", label: "👧 Sister", color: "bg-indigo-500" },
+];
 
-export default function FamilyTree({
-    members,
-    relationships,
-    setMembers,
-    setRelationships,
+export default function FamilyTree({ data, setData }: Props) {
+    const [selectedId, setSelectedId] = useState<string | null>(null);
+    const [modal, setModal] = useState<ModalState>(null);
 
-    familyDataV2,
-    setFamilyDataV2,
-}: Props) {
+    const [name, setName] = useState("");
+    const [gender, setGender] = useState<Gender>("Male");
+    const [dob, setDob] = useState("");
+    const [otherParentId, setOtherParentId] = useState("");
+    const [modalError, setModalError] = useState("");
 
-
-    const [selectedMember, setSelectedMember] =
-        useState<any>(null);
-    const [quickAction, setQuickAction] =
-        useState("");
-
-    const [relativeName, setRelativeName] =
-        useState("");
-    const [relativeGender, setRelativeGender] =
-        useState("Male");
-
-    const [relativeDob, setRelativeDob] =
-        useState("");
-    const [toast, setToast] =
-        useState("Testing Toast");
-
-    // ADD HERE 👇
+    const [toast, setToast] = useState<{ text: string; ok: boolean } | null>(
+        null
+    );
 
     useEffect(() => {
-
-        if (quickAction === "Father") {
-            setRelativeGender("Male");
-        }
-
-        if (quickAction === "Mother") {
-            setRelativeGender("Female");
-        }
-
-        if (quickAction === "Brother") {
-            setRelativeGender("Male");
-        }
-
-        if (quickAction === "Sister") {
-            setRelativeGender("Female");
-        }
-
-        if (
-            quickAction === "Spouse" &&
-            selectedMember
-        ) {
-            setRelativeGender(
-                selectedMember.gender === "Male"
-                    ? "Female"
-                    : "Male"
-            );
-        }
-
-    }, [
-        quickAction,
-        selectedMember
-    ]);
-    useEffect(() => {
-
         if (!toast) return;
-
-        const timer = setTimeout(() => {
-            setToast("");
-        }, 3000);
-
+        const timer = setTimeout(() => setToast(null), 4000);
         return () => clearTimeout(timer);
-
     }, [toast]);
 
+    const forest = useMemo(() => buildForest(data), [data]);
 
-    // Existing code continues
+    // the person whose details are shown
+    const selected: Person | undefined =
+        data.persons.find((p) => p.id === selectedId) ??
+        (data.persons.length === 1 ? data.persons[0] : undefined);
 
+    // -----------------------------------------------------------------
+    // modal helpers
+    // -----------------------------------------------------------------
 
+    function closeModal() {
+        setModal(null);
+        setName("");
+        setDob("");
+        setModalError("");
+        setOtherParentId("");
+    }
 
-    const rootsV2 =
-        getRootMembersV2(
-            familyDataV2.persons,
-            familyDataV2.parentLinks,
-            familyDataV2.spouseLinks
+    function openAdd(kind: RelativeKind) {
+        if (!selected) return;
 
+        setName("");
+        setDob("");
+        setModalError("");
+
+        let g: Gender = "Male";
+        if (kind === "Mother" || kind === "Sister") g = "Female";
+        if (kind === "Spouse") g = selected.gender === "Male" ? "Female" : "Male";
+        setGender(g);
+
+        let autoOther = "";
+        if (kind === "Child") {
+            const current = data.spouseLinks.filter(
+                (s) =>
+                    s.status === "married" &&
+                    (s.person1Id === selected.id || s.person2Id === selected.id)
+            );
+            if (current.length === 1) {
+                autoOther =
+                    current[0].person1Id === selected.id
+                        ? current[0].person2Id
+                        : current[0].person1Id;
+            }
+        }
+        setOtherParentId(autoOther);
+
+        setModal({ mode: "add", kind });
+    }
+
+    function openEdit() {
+        if (!selected) return;
+        setName(selected.placeholder ? "" : selected.name);
+        setGender(selected.gender);
+        setDob(selected.dob);
+        setModalError("");
+        setModal({ mode: "edit" });
+    }
+
+    function handleSave() {
+        if (!selected || !modal) return;
+
+        if (modal.mode === "edit") {
+            const res = updatePerson(data, selected.id, { name, gender, dob });
+            if (!res.ok) {
+                setModalError(res.message);
+                return;
+            }
+            setData(res.data);
+            setSelectedId(selected.id);
+            closeModal();
+            setToast({ text: res.message, ok: true });
+            return;
+        }
+
+        const res = addRelative(
+            data,
+            selected.id,
+            modal.kind,
+            { name, gender, dob },
+            modal.kind === "Child"
+                ? { otherParentId: otherParentId === "" ? null : otherParentId }
+                : {}
         );
 
+        if (!res.ok) {
+            setModalError(res.message);
+            return;
+        }
 
-
-
-    const v2Ancestors =
-        selectedMember
-            ? getAncestorsV2(
-                selectedMember.id,
-                familyDataV2.parentLinks,
-                familyDataV2.persons
-            )
-            : [];
-    const v2Descendants =
-        selectedMember
-            ? getDescendantsV2(
-                selectedMember.id,
-                familyDataV2.parentLinks,
-                familyDataV2.persons
-            )
-            : [];
-    const v2Uncles =
-        selectedMember
-            ? getUncles(
-                selectedMember.id,
-                familyDataV2.parentLinks,
-                familyDataV2.persons
-            )
-            : [];
-
-    const v2Aunts =
-        selectedMember
-            ? getAunts(
-                selectedMember.id,
-                familyDataV2.parentLinks,
-                familyDataV2.persons,
-                familyDataV2.spouseLinks
-            )
-            : [];
-    const v2Cousins =
-        selectedMember
-            ? getCousins(
-                selectedMember.id,
-                familyDataV2.parentLinks,
-                familyDataV2.persons,
-                familyDataV2.spouseLinks
-            )
-            : [];
-    const v2Parents =
-        selectedMember
-            ? getParentsV2(
-                selectedMember.id,
-                familyDataV2.parentLinks,
-                familyDataV2.persons
-            )
-            : [];
-    const v2Children =
-        selectedMember
-            ? getChildrenV2(
-                selectedMember.id,
-                familyDataV2.parentLinks,
-                familyDataV2.persons
-            )
-            : [];
-    const v2Siblings =
-        selectedMember
-            ? getSiblings(
-                selectedMember.id,
-                familyDataV2.parentLinks,
-                familyDataV2.persons
-            )
-            : [];
-
-    const v2Spouses =
-        selectedMember
-            ? getSpousesV2(
-                selectedMember.id,
-                familyDataV2.spouseLinks,
-                familyDataV2.persons
-            )
-            : [];
-    const v2GrandParents =
-        selectedMember
-            ? getGrandParentsV2(
-                selectedMember.id,
-                familyDataV2.parentLinks,
-                familyDataV2.persons
-            )
-            : [];
-
-    if (selectedMember) {
-
-        //
-
+        setData(res.data);
+        setSelectedId(selected.id); // stay on the same person so you can keep adding
+        closeModal();
+        setToast({ text: res.message, ok: true });
     }
+
+    function handleDelete() {
+        if (!selected) return;
+        const ok = window.confirm(
+            `Delete ${selected.name}? Their relationships will be removed, but their children and relatives stay in the tree.`
+        );
+        if (!ok) return;
+        const res = deletePerson(data, selected.id);
+        setData(res.data);
+        setSelectedId(null);
+        setToast({ text: res.message, ok: res.ok });
+    }
+
+    // -----------------------------------------------------------------
+    // calculated relatives for the selected person
+    // -----------------------------------------------------------------
+
+    const { persons, parentLinks, spouseLinks } = data;
+
+    const spouses = selected ? getSpouses(selected.id, spouseLinks, persons) : [];
+
+    const isAdd = modal?.mode === "add";
+    const lockedGender =
+        modal?.mode === "add" &&
+        (modal.kind === "Father" ||
+            modal.kind === "Mother" ||
+            modal.kind === "Brother" ||
+            modal.kind === "Sister");
+
     return (
         <div className="mt-6 border rounded-xl p-4 md:p-8 bg-white shadow-lg overflow-auto w-full">
-            <h2 className="text-2xl font-bold mb-6">
-                Family Tree
-            </h2>
+            <h2 className="text-2xl font-bold mb-6">Family Tree</h2>
 
-            <div className="overflow-x-auto">
-                <div className="flex flex-col gap-12 items-center">
-                    {/* OLD TREE ENGINE
-                    {roots.map((root: any) => {
-
-                        const tree =
-                            buildFamilyNode(
-                                root.name,
-                                relationships
-                            );
-
-                        return (
-                            <TreeNode
-                                key={root.id}
-                                node={tree}
-                                members={members}
-                                onSelect={setSelectedMember}
+            <div className="overflow-x-auto pb-4">
+                <div className="ftree">
+                    {forest.map((root) => (
+                        <ul key={root.person.id}>
+                            <TreeBranch
+                                node={root}
+                                selectedId={selected?.id ?? null}
+                                onSelect={setSelectedId}
                             />
-                        );
-                    })} */}
-                    {rootsV2.map((root: any) => {
-
-                        const tree =
-                            buildFamilyNodeV2(
-                                root.id,
-                                familyDataV2.persons,
-                                familyDataV2.parentLinks,
-                                familyDataV2.spouseLinks
-                            );
-
-                        return (
-                            <TreeNode
-                                key={root.id}
-                                node={tree}
-                                members={members}
-                                onSelect={setSelectedMember}
-                            />
-                        );
-
-                    })}
+                        </ul>
+                    ))}
                 </div>
             </div>
 
+            {!selected && data.persons.length > 1 && (
+                <p className="text-center text-gray-500 mt-4">
+                    Tap any person in the tree to see their details and add relatives.
+                </p>
+            )}
 
             {toast && (
-                <div className="fixed top-5 left-1/2 -translate-x-1/2 bg-green-600 text-white px-5 py-3 rounded-lg shadow-lg z-[9999] font-semibold">
-                    ✅ {toast}
+                <div
+                    className={`fixed top-5 left-1/2 -translate-x-1/2 max-w-[90vw] text-white px-5 py-3 rounded-lg shadow-lg z-[9999] font-semibold ${toast.ok ? "bg-green-600" : "bg-red-600"
+                        }`}
+                >
+                    {toast.ok ? "✅ " : "⚠️ "}
+                    {toast.text}
                 </div>
             )}
-            {selectedMember && (
+
+            {selected && (
                 <div className="mt-8 border rounded-xl p-6 bg-white shadow-lg">
-                    <h3 className="text-xl font-bold mb-4">
-                        Member Details
-                    </h3>
-                    <div className="grid grid-cols-2 gap-2 mb-4">
+                    <h3 className="text-xl font-bold mb-4">Member Details</h3>
 
-                        <button
-                            onClick={() => setQuickAction("Father")}
-                            className="bg-blue-500 text-white p-2 rounded"
-                        >
-                            ➕ Father
-                        </button>
-
-                        <button
-                            onClick={() => setQuickAction("Mother")}
-                            className="bg-pink-500 text-white p-2 rounded"
-                        >
-                            ➕ Mother
-                        </button>
-
-                        <button
-                            onClick={() => setQuickAction("Spouse")}
-                            className="bg-green-500 text-white p-2 rounded"
-                        >
-                            ❤️ Spouse
-                        </button>
-
-                        <button
-                            onClick={() => setQuickAction("Child")}
-                            className="bg-purple-500 text-white p-2 rounded"
-                        >
-                            👶 Child
-                        </button>
-
-                        <button
-                            onClick={() => setQuickAction("Brother")}
-                            className="bg-orange-500 text-white p-2 rounded"
-                        >
-                            👦 Brother
-                        </button>
-
-                        <button
-                            onClick={() => setQuickAction("Sister")}
-                            className="bg-indigo-500 text-white p-2 rounded"
-                        >
-                            👧 Sister
-                        </button>
-
-
-                    </div>
-                    {quickAction && (
-
-                        <div
-                            className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
-                            onClick={() => {
-
-                                setRelativeName("");
-                                setRelativeDob("");
-                                setRelativeGender("Male");
-                                setQuickAction("");
-
-                            }}
-                        >
-
-
-                            <div
-                                className="bg-white rounded-2xl shadow-xl p-6 w-full max-w-md mx-4"
-                                onClick={(e) => e.stopPropagation()}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-4">
+                        {ADD_BUTTONS.map((b) => (
+                            <button
+                                key={b.kind}
+                                onClick={() => openAdd(b.kind)}
+                                className={`${b.color} text-white p-2 rounded`}
                             >
+                                {b.label}
+                            </button>
+                        ))}
+                    </div>
 
-                                <div className="flex justify-between items-center mb-4">
+                    <p>
+                        <strong>Name:</strong> {selected.name}
+                        {selected.placeholder && (
+                            <span className="text-xs text-yellow-700">
+                                {" "}
+                                (not named yet)
+                            </span>
+                        )}
+                    </p>
+                    <p>
+                        <strong>Gender:</strong> {selected.gender}
+                    </p>
+                    <p>
+                        <strong>Date of Birth:</strong> {selected.dob || "-"}
+                    </p>
 
-                                    <h4 className="text-xl font-bold">
-                                        Add {quickAction}
-                                    </h4>
+                    <div className="flex gap-2 mt-3">
+                        <button
+                            onClick={openEdit}
+                            className="bg-blue-600 text-white px-3 py-1 rounded"
+                        >
+                            ✏️ Edit
+                        </button>
+                        <button
+                            onClick={handleDelete}
+                            className="bg-red-600 text-white px-3 py-1 rounded"
+                        >
+                            🗑 Delete
+                        </button>
+                    </div>
 
-                                    <button
-                                        onClick={() => {
+                    <RelativesList
+                        title="Parents"
+                        people={getParents(selected.id, parentLinks, persons)}
+                        onSelect={setSelectedId}
+                        data={data}
+                    />
+                    <RelativesList
+                        title="Spouse"
+                        people={spouses}
+                        onSelect={setSelectedId}
+                        data={data}
+                    />
+                    <RelativesList
+                        title="Children"
+                        people={getChildren(selected.id, parentLinks, persons)}
+                        onSelect={setSelectedId}
+                        data={data}
+                    />
+                    <RelativesList
+                        title="Brothers & Sisters"
+                        people={getSiblings(selected.id, parentLinks, persons)}
+                        onSelect={setSelectedId}
+                        halfOf={selected.id}
+                        data={data}
+                    />
+                    <RelativesList
+                        title="Grandparents"
+                        people={getGrandParents(selected.id, parentLinks, persons)}
+                        onSelect={setSelectedId}
+                        data={data}
+                    />
+                    <RelativesList
+                        title="Grandchildren"
+                        people={getGrandChildren(selected.id, parentLinks, persons)}
+                        onSelect={setSelectedId}
+                        data={data}
+                    />
+                    <RelativesList
+                        title="Uncles"
+                        people={getUncles(selected.id, parentLinks, persons, spouseLinks)}
+                        onSelect={setSelectedId}
+                        data={data}
+                    />
+                    <RelativesList
+                        title="Aunts"
+                        people={getAunts(selected.id, parentLinks, persons, spouseLinks)}
+                        onSelect={setSelectedId}
+                        data={data}
+                    />
+                    <RelativesList
+                        title="Cousins"
+                        people={getCousins(selected.id, parentLinks, persons, spouseLinks)}
+                        onSelect={setSelectedId}
+                        data={data}
+                    />
+                    <RelativesList
+                        title="All Ancestors"
+                        people={getAncestors(selected.id, parentLinks, persons)}
+                        onSelect={setSelectedId}
+                        data={data}
+                    />
+                    <RelativesList
+                        title="All Descendants"
+                        people={getDescendants(selected.id, parentLinks, persons)}
+                        onSelect={setSelectedId}
+                        data={data}
+                    />
+                </div>
+            )}
 
-                                            setRelativeName("");
-                                            setRelativeDob("");
-                                            setRelativeGender("Male");
-                                            setQuickAction("");
+            {/* ---------------- Add / Edit popup ---------------- */}
+            {modal && selected && (
+                <div
+                    className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
+                    onClick={closeModal}
+                >
+                    <div
+                        className="bg-white rounded-2xl shadow-xl p-6 w-full max-w-md mx-4"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex justify-between items-center mb-4">
+                            <h4 className="text-xl font-bold">
+                                {modal.mode === "add"
+                                    ? `Add ${modal.kind} of ${selected.name}`
+                                    : `Edit ${selected.name}`}
+                            </h4>
+                            <button
+                                onClick={closeModal}
+                                className="text-gray-500 hover:text-red-500 text-2xl font-bold"
+                            >
+                                ✕
+                            </button>
+                        </div>
 
-                                        }}
-                                        className="text-gray-500 hover:text-red-500 text-2xl font-bold"
-                                    >
-                                        ✕
-                                    </button>
+                        <input
+                            type="text"
+                            autoFocus
+                            placeholder={
+                                modal.mode === "add" ? `${modal.kind} Name` : "Name"
+                            }
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            className="border p-2 rounded w-full mb-2"
+                        />
 
-                                </div>
+                        <select
+                            value={gender}
+                            disabled={lockedGender}
+                            onChange={(e) => setGender(e.target.value as Gender)}
+                            className="border p-2 rounded w-full mb-2"
+                        >
+                            <option value="Male">Male</option>
+                            <option value="Female">Female</option>
+                            <option value="Other">Other</option>
+                        </select>
 
-                                <input
-                                    type="text"
-                                    placeholder={`${quickAction} Name`}
-                                    value={relativeName}
-                                    onChange={(e) =>
-                                        setRelativeName(
-                                            e.target.value
-                                        )
-                                    }
-                                    className="border p-2 rounded w-full mb-2"
-                                />
+                        <label className="block font-medium mb-1">Date of Birth</label>
+                        <input
+                            type="date"
+                            value={dob}
+                            onChange={(e) => setDob(e.target.value)}
+                            className="border p-2 rounded w-full mb-2"
+                        />
+
+                        {isAdd && modal.kind === "Child" && spouses.length > 0 && (
+                            <>
+                                <label className="block font-medium mb-1">
+                                    Other parent
+                                </label>
                                 <select
-                                    value={relativeGender}
-                                    disabled={quickAction === "Spouse"}
-                                    onChange={(e) =>
-                                        setRelativeGender(
-                                            e.target.value
-                                        )
-                                    }
+                                    value={otherParentId}
+                                    onChange={(e) => setOtherParentId(e.target.value)}
                                     className="border p-2 rounded w-full mb-2"
                                 >
-                                    <option value="Male">
-                                        Male
-                                    </option>
-
-                                    <option value="Female">
-                                        Female
-                                    </option>
+                                    <option value="">None / unknown</option>
+                                    {spouses.map((s) => (
+                                        <option key={s.id} value={s.id}>
+                                            {s.name}
+                                        </option>
+                                    ))}
                                 </select>
-                                <label className="block font-medium mb-1">
-                                    Date of Birth
-                                </label>
-                                <input
-                                    type="date"
-                                    value={relativeDob}
-                                    onChange={(e) =>
-                                        setRelativeDob(
-                                            e.target.value
-                                        )
-                                    }
-                                    className="border p-2 rounded w-full mb-2"
-                                />
-                                <div className="flex gap-3 mt-4">
-
-                                    <button
-                                        onClick={() => {
-
-                                            if (
-                                                !selectedMember ||
-                                                !relativeName
-                                            ) {
-                                                return;
-                                            }
-
-                                            const newMember = {
-                                                id: Date.now(),
-                                                name: relativeName,
-                                                gender: relativeGender,
-                                                dob: relativeDob,
-                                            };
-                                            const selectedPerson =
-                                                familyDataV2.persons.find(
-                                                    (p: any) =>
-                                                        p.id === selectedMember.id
-                                                );
-
-                                            let newRelationship;
-
-                                            switch (quickAction) {
-
-                                                case "Father":
-
-                                                    newRelationship = {
-                                                        from: relativeName,
-                                                        relation: "Father Of",
-                                                        to: selectedMember.name,
-                                                        source: "manual",
-                                                    };
-                                                    break;
-
-                                                case "Mother":
-
-                                                    newRelationship = {
-                                                        from: relativeName,
-                                                        relation: "Mother Of",
-                                                        to: selectedMember.name,
-                                                        source: "manual",
-                                                    };
-                                                    break;
-
-                                                case "Spouse":
-
-                                                    newRelationship = {
-                                                        from: selectedMember.name,
-                                                        relation:
-                                                            selectedMember.gender === "Male"
-                                                                ? "Husband Of"
-                                                                : "Wife Of",
-                                                        to: relativeName,
-                                                        source: "manual",
-                                                    };
-                                                    break;
-
-                                                case "Child":
-
-                                                    newRelationship = {
-                                                        from: selectedMember.name,
-                                                        relation:
-                                                            selectedMember.gender === "Male"
-                                                                ? "Father Of"
-                                                                : "Mother Of",
-                                                        to: relativeName,
-                                                        source: "manual",
-                                                    };
-                                                    break;
-
-                                                case "Brother":
-                                                case "Sister": {
-
-                                                    const parents = relationships.filter(
-                                                        (r) =>
-                                                            r.to === selectedMember.name &&
-                                                            (
-                                                                r.relation === "Father Of" ||
-                                                                r.relation === "Mother Of"
-                                                            )
-                                                    );
-
-                                                    const siblingRelationships = parents.map(
-                                                        (parent) => ({
-                                                            from: parent.from,
-                                                            relation: parent.relation,
-                                                            to: relativeName,
-                                                            source: "inferred",
-                                                        })
-                                                    );
-
-                                                    setMembers([
-                                                        ...members,
-                                                        newMember,
-                                                    ]);
-
-                                                    setFamilyDataV2((prev: any) => ({
-                                                        ...prev,
-                                                        persons: [
-                                                            ...prev.persons,
-                                                            newMember,
-                                                        ],
-                                                    }));
-                                                    setFamilyDataV2((prev: any) => ({
-
-                                                        ...prev,
-
-                                                        parentLinks:
-                                                            addSiblingLinks(
-                                                                selectedMember.id,
-                                                                newMember.id,
-                                                                prev.parentLinks
-                                                            ),
-
-                                                    }));
-
-                                                    setRelationships([
-                                                        ...relationships,
-                                                        ...siblingRelationships,
-                                                    ]);
-
-                                                    setRelativeName("");
-                                                    setRelativeDob("");
-                                                    setRelativeGender("Male");
-                                                    setQuickAction("");
-
-                                                    setToast(
-                                                        `${quickAction} added successfully`
-                                                    );
-
-                                                    return;
-                                                }
-
-
-
-                                                default:
-                                                    return;
-                                            }
-
-                                            setMembers([
-                                                ...members,
-                                                newMember,
-                                            ]);
-                                            setFamilyDataV2((prev: any) => ({
-                                                ...prev,
-
-                                                persons: [
-                                                    ...prev.persons,
-                                                    newMember,
-                                                ],
-                                            }));
-
-                                            const existingParent = relationships.find(
-                                                (r) =>
-                                                    r.to === selectedMember.name &&
-                                                    (
-                                                        r.relation === "Father Of" ||
-                                                        r.relation === "Mother Of"
-                                                    )
-                                            );
-                                            let updatedRelationships = [
-                                                ...relationships,
-                                                newRelationship,
-                                            ];
-                                            if (
-                                                existingParent &&
-                                                (
-                                                    quickAction === "Father" ||
-                                                    quickAction === "Mother"
-                                                )
-                                            ) {
-
-                                                updatedRelationships.push({
-                                                    from: existingParent.from,
-                                                    relation: "Husband Of",
-                                                    to: relativeName,
-                                                    source: "inferred",
-                                                });
-
-                                            }
-                                            if (
-                                                existingParent &&
-                                                (
-                                                    quickAction === "Father" ||
-                                                    quickAction === "Mother"
-                                                )
-                                            ) {
-
-                                                const existingParentPerson =
-                                                    familyDataV2.persons.find(
-                                                        (p: any) =>
-                                                            p.name === existingParent.from
-                                                    );
-
-                                                if (existingParentPerson) {
-
-                                                    setFamilyDataV2(
-                                                        (prev: any) => ({
-                                                            ...prev,
-
-                                                            spouseLinks:
-                                                                addSpouseLink(
-                                                                    existingParentPerson.id,
-                                                                    newMember.id,
-                                                                    prev.spouseLinks
-                                                                )
-                                                        })
-                                                    );
-
-                                                }
-
-                                            }
-                                            if (
-                                                (
-                                                    quickAction === "Father" ||
-                                                    quickAction === "Mother"
-                                                ) &&
-                                                selectedPerson
-                                            ) {
-
-                                                setFamilyDataV2(
-                                                    (prev: any) => ({
-
-                                                        ...prev,
-
-                                                        parentLinks:
-                                                            addParentLink(
-                                                                selectedMember.id,
-                                                                newMember.id,
-                                                                prev.parentLinks
-                                                            ),
-
-                                                    })
-                                                );
-
-                                            }
-                                            if (
-                                                quickAction === "Child"
-                                            ) {
-
-                                                setFamilyDataV2(
-                                                    (prev: any) => ({
-
-                                                        ...prev,
-
-                                                        parentLinks:
-                                                            addParentLink(
-                                                                newMember.id,
-                                                                selectedMember.id,
-                                                                prev.parentLinks
-                                                            ),
-
-                                                    })
-                                                );
-
-                                            }
-                                            if (
-                                                quickAction === "Spouse"
-                                            ) {
-
-                                                setFamilyDataV2(
-                                                    (prev: any) => ({
-
-                                                        ...prev,
-
-                                                        spouseLinks:
-                                                            addSpouseLink(
-                                                                selectedMember.id,
-                                                                newMember.id,
-                                                                prev.spouseLinks
-                                                            ),
-
-                                                    })
-                                                );
-
-                                            }
-
-                                            setRelationships(
-                                                updatedRelationships
-                                            );
-                                            //setSelectedMember(
-                                            //</div> newMember
-                                            //);
-
-                                            setRelativeName("");
-                                            setRelativeDob("");
-                                            setRelativeGender(
-                                                "Male"
-                                            );
-                                            setQuickAction("");
-                                            setToast(
-                                                `${quickAction} added successfully`
-                                            );
-
-
-
-
-
-                                        }} className="flex-1 bg-green-600 hover:bg-green-700 text-white font-semibold px-4 py-2 rounded-lg shadow">
-                                        Save
-                                    </button>
-
-                                    <button
-                                        onClick={() => {
-
-                                            setRelativeName("");
-                                            setRelativeDob("");
-                                            setRelativeGender("Male");
-                                            setQuickAction("");
-
-                                        }}
-                                        className="flex-1 bg-gray-500 hover:bg-gray-600 text-white font-semibold px-4 py-2 rounded-lg shadow"
-                                    >
-                                        ❌ Cancel
-                                    </button>
-                                </div>
-                            </div>
+                            </>
+                        )}
+
+                        {modalError && (
+                            <p className="text-red-600 text-sm mt-2">{modalError}</p>
+                        )}
+
+                        <div className="flex gap-3 mt-4">
+                            <button
+                                onClick={handleSave}
+                                className="flex-1 bg-green-600 hover:bg-green-700 text-white font-semibold px-4 py-2 rounded-lg shadow"
+                            >
+                                Save
+                            </button>
+
+                            <button
+                                onClick={closeModal}
+                                className="flex-1 bg-gray-500 hover:bg-gray-600 text-white font-semibold px-4 py-2 rounded-lg shadow"
+                            >
+                                ❌ Cancel
+                            </button>
                         </div>
-                    )}
-                    <p>
-                        <strong>Name:</strong>{" "}
-                        {selectedMember.name}
-                    </p>
-
-                    <p>
-                        <strong>Gender:</strong>{" "}
-                        {selectedMember.gender}
-                    </p>
-
-                    <p>
-                        <strong>Date of Birth:</strong>{" "}
-                        {selectedMember.dob}
-                    </p>
-                    {/* OLD ENGINE SPOUSE
-                    {memberRelations.spouse && (
-                        <div className="mt-3">
-                            <strong>Spouse:</strong>{" "}
-                            {memberRelations.spouse.from ===
-                                selectedMember.name
-                                ? memberRelations.spouse.to
-                                : memberRelations.spouse.from}
-                        </div>
-                    )} */}
-                    {v2Spouses.length > 0 && (
-
-                        <div className="mt-3">
-
-                            <strong>
-                                Spouse:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-
-                                {v2Spouses.map(
-                                    (spouse: any) => (
-
-                                        <li key={spouse.id}>
-                                            {spouse.name}
-                                        </li>
-
-                                    )
-                                )}
-
-                            </ul>
-
-                        </div>
-
-                    )}
-                    {/* OLD ENGINE CHILDREN
-                    {memberRelations.children.length > 0 && (
-                        <div className="mt-3">
-                            <strong>Children:</strong>
-
-                            <ul className="ml-4 list-disc">
-                                {memberRelations.children.map(
-                                    (child, index) => (
-                                        <li key={index}>
-                                            {child.to}
-                                        </li>
-                                    )
-                                )}
-                            </ul>
-                        </div>
-                    )} */}
-                    {v2Children.length > 0 && (
-
-                        <div className="mt-3">
-
-                            <strong>
-                                Children:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-
-                                {v2Children.map(
-                                    (child: any) => (
-
-                                        <li key={child.id}>
-                                            {child.name}
-                                        </li>
-
-                                    )
-                                )}
-
-                            </ul>
-
-                        </div>
-
-                    )}
-                    {/* OLD ENGINE PARENTS
-                    {memberRelations.parents.length > 0 && (
-                        <div className="mt-3">
-                            <strong>Parents:</strong>
-
-                            <ul className="ml-4 list-disc">
-                                {memberRelations.parents.map(
-                                    (parent, index) => (
-                                        <li key={index}>
-                                            {parent.from}
-                                        </li>
-                                    )
-                                )}
-                            </ul>
-                        </div>
-                    )} */}
-                    {v2Parents.length > 0 && (
-                        <div className="mt-3">
-
-                            <strong>
-                                Parents:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-
-                                {v2Parents.map(
-                                    (parent: any) => (
-
-                                        <li key={parent.id}>
-                                            {parent.name}
-                                        </li>
-
-                                    )
-                                )}
-
-                            </ul>
-
-                        </div>
-                    )}
-                    {/* OLD ENGINE SIBLINGS 
-                    {memberRelations.siblings.length > 0 && (
-                        <div className="mt-3">
-                            <strong>Siblings:</strong>
-
-                            <ul className="ml-4 list-disc">
-                                {memberRelations.siblings.map(
-                                    (sibling, index) => (
-                                        <li key={index}>
-                                            {sibling.to}
-                                        </li>
-                                    )
-                                )}
-                            </ul>
-                        </div>
-                    )} */}
-                    {v2Siblings.length > 0 && (
-
-                        <div className="mt-3">
-
-                            <strong>
-                                Siblings:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-
-                                {v2Siblings.map(
-                                    (sibling: any) => (
-
-                                        <li key={sibling.id}>
-                                            {sibling.name}
-                                        </li>
-
-                                    )
-                                )}
-
-                            </ul>
-
-                        </div>
-
-                    )}
-
-                    {/* OLD ENGINE GRANDPARENTS
-                    {memberRelations?.parents?.length > 0 && (
-                        <div className="mt-3">
-                            <strong>Grandparents:</strong>
-
-                            <ul className="ml-4 list-disc">
-                                {memberRelations.parents.flatMap(
-                                    (parent) =>
-                                        getParents(
-                                            parent.from,
-                                            relationships
-                                        )
-                                ).map((grandParent, index) => (
-                                    <li key={index}>
-                                        {grandParent.from}
-                                    </li>
-                                ))}
-                            </ul>
-                        </div>
-                    )} */}
-                    {v2GrandParents.length > 0 && (
-
-                        <div className="mt-3">
-
-                            <strong>
-                                Grandparents:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-
-                                {v2GrandParents.map(
-                                    (grandParent: any) => (
-
-                                        <li key={grandParent.id}>
-                                            {grandParent.name}
-                                        </li>
-
-                                    )
-                                )}
-
-                            </ul>
-
-                        </div>
-
-                    )}
-
-                    {/* OLD ENGINE UNCLES/AUNTS
-
-                    {uncleAunts.length > 0 && (
-                        <div className="mt-3">
-                            <strong>
-                                Uncles / Aunts:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-                                {uncleAunts.map(
-                                    (relative, index) => (
-                                        <li key={index}>
-                                            {relative.name}
-                                            {" ("}
-                                            {relative.relation}
-                                            {")"}
-                                        </li>
-                                    )
-                                )}
-                            </ul>
-                        </div>
-                    )} */}
-                    {v2Uncles.length > 0 && (
-
-                        <div className="mt-3">
-
-                            <strong>
-                                Uncles:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-
-                                {v2Uncles.map(
-                                    (uncle: any) => (
-
-                                        <li key={uncle.id}>
-                                            {uncle.name}
-                                        </li>
-
-                                    )
-                                )}
-
-                            </ul>
-
-                        </div>
-
-                    )}
-                    {v2Aunts.length > 0 && (
-
-                        <div className="mt-3">
-
-                            <strong>
-                                Aunts:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-
-                                {v2Aunts.map(
-                                    (aunt: any) => (
-
-                                        <li key={aunt.id}>
-                                            {aunt.name}
-                                        </li>
-
-                                    )
-                                )}
-
-                            </ul>
-
-                        </div>
-
-                    )}
-
-                    {/* OLD ENGINE COUSINS
-
-                    {cousins.length > 0 && (
-                        <div className="mt-3">
-                            <strong>
-                                Cousins:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-                                {cousins.map(
-                                    (cousin, index) => (
-                                        <li key={index}>
-                                            {cousin}
-                                        </li>
-                                    )
-                                )}
-                            </ul>
-                        </div>
-                    )} */}
-                    {v2Cousins.length > 0 && (
-
-                        <div className="mt-3">
-
-                            <strong>
-                                Cousins:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-
-                                {v2Cousins.map(
-                                    (cousin: any) => (
-
-                                        <li key={cousin.id}>
-                                            {cousin.name}
-                                        </li>
-
-                                    )
-                                )}
-
-                            </ul>
-
-                        </div>
-
-                    )}
-                    {/* OLD ENGINE ANCESTORS
-                    {ancestors.length > 0 && (
-                        <div className="mt-3">
-                            <strong>
-                                Ancestors:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-                                {ancestors.map(
-                                    (ancestor, index) => (
-                                        <li key={index}>
-                                            {ancestor}
-                                        </li>
-                                    )
-                                )}
-                            </ul>
-                        </div>
-                    )} */}
-                    {v2Ancestors.length > 0 && (
-
-                        <div className="mt-3">
-
-                            <strong>
-                                Ancestors:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-
-                                {v2Ancestors.map(
-                                    (ancestor: any) => (
-
-                                        <li key={ancestor.id}>
-                                            {ancestor.name}
-                                        </li>
-
-                                    )
-                                )}
-
-                            </ul>
-
-                        </div>
-
-                    )}
-                    {/* OLD ENGINE DESCENDANTS
-                    {descendants.length > 0 && (
-                        <div className="mt-3">
-                            <strong>
-                                Descendants:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-                                {descendants.map(
-                                    (descendant, index) => (
-                                        <li key={index}>
-                                            {descendant}
-                                        </li>
-                                    )
-                                )}
-                            </ul>
-                        </div>
-                    )} */}
-                    {v2Descendants.length > 0 && (
-
-                        <div className="mt-3">
-
-                            <strong>
-                                Descendants:
-                            </strong>
-
-                            <ul className="ml-4 list-disc">
-
-                                {v2Descendants.map(
-                                    (descendant: any) => (
-
-                                        <li key={descendant.id}>
-                                            {descendant.name}
-                                        </li>
-
-                                    )
-                                )}
-
-                            </ul>
-
-                        </div>
-
-                    )}
+                    </div>
                 </div>
             )}
         </div>
     );
 }
-

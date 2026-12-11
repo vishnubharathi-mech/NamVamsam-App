@@ -1,237 +1,187 @@
 "use client";
+
+import { useMemo } from "react";
 import dagre from "dagre";
 
 import ReactFlow, {
+    Background,
+    Controls,
     Node,
     Edge,
 } from "reactflow";
 
 import "reactflow/dist/style.css";
 
-const dagreGraph = new dagre.graphlib.Graph();
+import {
+    FamilyDataV2,
+    getParentIds,
+} from "../utils/genealogyEngineV2";
 
-dagreGraph.setDefaultEdgeLabel(() => ({}));
-
-const nodeWidth = 220;
-const nodeHeight = 100;
+const PERSON_W = 190;
+const PERSON_H = 70;
+const MARRIAGE_SIZE = 40;
 
 type Props = {
-    members: any[];
-    relationships: any[];
+    data: FamilyDataV2;
 };
 
-export default function FamilyGraph({
-    members,
-    relationships,
-}: Props) {
+function buildGraph(data: FamilyDataV2): { nodes: Node[]; edges: Edge[] } {
+    const { persons, parentLinks, spouseLinks } = data;
 
-    const personNodes: Node[] = members.map(
-        (member: any) => ({
-            id: member.name,
-
-            position: {
-                x: 0,
-                y: 0,
-            },
-
-            data: {
-                label: (
-                    <div
-                        style={{
-                            padding: "10px",
-                            fontWeight: "bold",
-                            textAlign: "center",
-                        }}
-                    >
-                        {member.name}
-                    </div>
-                ),
-            }
-        })
-    );
-    const spouseRelationships =
-        relationships.filter(
-            (r: any) =>
-                r.relation === "Husband Of" ||
-                r.relation === "Wife Of"
-        );
-    const marriageNodes: Node[] =
-        spouseRelationships.map(
-            (r: any) => ({
-                id: `marriage-${r.from}-${r.to}`,
-
-                position: {
-                    x: 0,
-                    y: 0,
-                },
-
-                data: {
-                    label: "❤️",
-                },
-
-                style: {
-                    width: 40,
-                    height: 40,
-                    borderRadius: "50%",
-                    fontSize: "18px",
-                    padding: 0,
-                    border: "1px solid #ccc",
-                },
-            })
-        );
-    const nodes: Node[] = [
-        ...personNodes,
-        ...marriageNodes,
-    ];
-
+    const nodes: Node[] = [];
     const edges: Edge[] = [];
 
-    const addedChildren = new Set<string>();
+    persons.forEach((person) => {
+        const bg =
+            person.gender === "Male"
+                ? "#dbeafe"
+                : person.gender === "Female"
+                    ? "#fce7f3"
+                    : "#f3f4f6";
 
-    relationships
-        .filter(
-            (r: any) =>
-                r.relation === "Father Of" ||
-                r.relation === "Mother Of"
-        )
-        .forEach((r: any, index: number) => {
+        nodes.push({
+            id: `p-${person.id}`,
+            position: { x: 0, y: 0 },
+            data: {
+                label: (
+                    <div style={{ padding: "6px", textAlign: "center" }}>
+                        <div style={{ fontWeight: "bold" }}>{person.name}</div>
+                        {person.dob && (
+                            <div style={{ fontSize: "11px", color: "#6b7280" }}>
+                                b. {person.dob}
+                            </div>
+                        )}
+                    </div>
+                ),
+            },
+            style: {
+                width: PERSON_W,
+                background: bg,
+                border: person.placeholder
+                    ? "2px dashed #ca8a04"
+                    : "1px solid #94a3b8",
+                borderRadius: 12,
+            },
+        });
+    });
 
-            const spouseLink =
-                spouseRelationships.find(
-                    (s: any) =>
-                        s.from === r.from ||
-                        s.to === r.from
-                );
+    // one small heart node per couple
+    const marriageIdOf = new Map<number, string>();
+    spouseLinks.forEach((s, index) => {
+        const mid = `m-${index}`;
+        marriageIdOf.set(index, mid);
 
-            if (spouseLink) {
+        nodes.push({
+            id: mid,
+            position: { x: 0, y: 0 },
+            data: { label: "❤️" },
+            style: {
+                width: MARRIAGE_SIZE,
+                height: MARRIAGE_SIZE,
+                borderRadius: "50%",
+                fontSize: "16px",
+                padding: 0,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                border: "1px solid #ccc",
+            },
+        });
 
-                const marriageId =
-                    `marriage-${spouseLink.from}-${spouseLink.to}`;
+        edges.push({
+            id: `s1-${index}`,
+            source: `p-${s.person1Id}`,
+            target: mid,
+        });
+        edges.push({
+            id: `s2-${index}`,
+            source: `p-${s.person2Id}`,
+            target: mid,
+        });
+    });
 
-                const key =
-                    `${marriageId}-${r.to}`;
+    // children hang from the couple (heart) when both parents are a couple,
+    // otherwise directly from each parent
+    persons.forEach((child) => {
+        const parentIds = getParentIds(child.id, parentLinks);
+        if (parentIds.length === 0) return;
 
-                if (!addedChildren.has(key)) {
+        const covered = new Set<string>();
 
-                    addedChildren.add(key);
-
-                    edges.push({
-                        id: key,
-                        source: marriageId,
-                        target: r.to,
-                    });
-
-                }
-
-            } else {
-
+        spouseLinks.forEach((s, index) => {
+            if (
+                parentIds.includes(s.person1Id) &&
+                parentIds.includes(s.person2Id) &&
+                !covered.has(s.person1Id) &&
+                !covered.has(s.person2Id)
+            ) {
+                covered.add(s.person1Id);
+                covered.add(s.person2Id);
                 edges.push({
-                    id: `child-${index}`,
-                    source: r.from,
-                    target: r.to,
+                    id: `c-m${index}-${child.id}`,
+                    source: marriageIdOf.get(index) as string,
+                    target: `p-${child.id}`,
                 });
-
             }
-
         });
-    dagreGraph.setGraph({
-        rankdir: "TB",
-    });
-    const spouseEdges: Edge[] =
-        spouseRelationships.flatMap(
-            (r: any) => [
 
-                {
-                    id: `sp1-${r.from}`,
-                    source: r.from,
-                    target: `marriage-${r.from}-${r.to}`,
-                },
-
-                {
-                    id: `sp2-${r.to}`,
-                    source: r.to,
-                    target: `marriage-${r.from}-${r.to}`,
-                },
-
-            ]
-        );
-
-    nodes.forEach((node) => {
-
-        const isMarriage =
-            node.id.startsWith(
-                "marriage-"
-            );
-
-        dagreGraph.setNode(
-            node.id,
-            {
-                width:
-                    isMarriage
-                        ? 40
-                        : nodeWidth,
-
-                height:
-                    isMarriage
-                        ? 40
-                        : nodeHeight,
-            }
-        );
-
+        parentIds.forEach((pid) => {
+            if (covered.has(pid)) return;
+            edges.push({
+                id: `c-${pid}-${child.id}`,
+                source: `p-${pid}`,
+                target: `p-${child.id}`,
+            });
+        });
     });
 
-    [...edges, ...spouseEdges]
-        .forEach((edge) => {
+    // layout (a NEW graph every time, so deleted people never linger)
+    const g = new dagre.graphlib.Graph();
+    g.setDefaultEdgeLabel(() => ({}));
+    g.setGraph({ rankdir: "TB", nodesep: 40, ranksep: 70 });
 
-            dagreGraph.setEdge(
-                edge.source,
-                edge.target
-            );
-
+    nodes.forEach((n) => {
+        const isMarriage = n.id.startsWith("m-");
+        g.setNode(n.id, {
+            width: isMarriage ? MARRIAGE_SIZE : PERSON_W,
+            height: isMarriage ? MARRIAGE_SIZE : PERSON_H,
         });
+    });
+    edges.forEach((e) => g.setEdge(e.source, e.target));
 
-    dagre.layout(dagreGraph);
-    const layoutedNodes =
-        nodes.map((node) => {
+    dagre.layout(g);
 
-            const nodeWithPosition =
-                dagreGraph.node(
-                    node.id
-                );
+    const laidOut = nodes.map((n) => {
+        const pos = g.node(n.id);
+        const isMarriage = n.id.startsWith("m-");
+        const w = isMarriage ? MARRIAGE_SIZE : PERSON_W;
+        const h = isMarriage ? MARRIAGE_SIZE : PERSON_H;
+        return {
+            ...n,
+            position: { x: pos.x - w / 2, y: pos.y - h / 2 },
+        };
+    });
 
-            node.position = {
+    return { nodes: laidOut, edges };
+}
 
-                x:
-                    nodeWithPosition.x -
-                    nodeWidth / 2,
+export default function FamilyGraph({ data }: Props) {
+    const { nodes, edges } = useMemo(() => buildGraph(data), [data]);
 
-                y:
-                    nodeWithPosition.y -
-                    nodeHeight / 2,
-
-            };
-
-            return node;
-
-        });
-
+    if (data.persons.length === 0) {
+        return (
+            <div className="text-center text-gray-500 p-6">
+                No family members yet.
+            </div>
+        );
+    }
 
     return (
-        <div
-            style={{
-                width: "100%",
-                height: "600px",
-            }}
-        >
-            <ReactFlow
-                nodes={layoutedNodes}
-                edges={[
-                    ...edges,
-                    ...spouseEdges,
-                ]}
-                fitView
-            />
-
+        <div style={{ width: "100%", height: "600px" }}>
+            <ReactFlow nodes={nodes} edges={edges} fitView>
+                <Background />
+                <Controls />
+            </ReactFlow>
         </div>
     );
 }
