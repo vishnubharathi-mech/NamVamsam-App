@@ -1,24 +1,47 @@
 // =====================================================================
-// NamVamsam family engine
+// NamVamsam family engine  (version 3)
 //
 // Only TWO kinds of links are ever stored:
 //   1. ParentLink  (child -> parent)
-//   2. SpouseLink  (person <-> person)
+//   2. SpouseLink  (couple: married / partner / divorced / ...)
 // Everything else (siblings, grandparents, uncles, cousins ...) is
 // calculated from those two links, so it can never get out of sync.
 //
-// All "write" functions are PURE: they take the current data and return
-// NEW data (they never change the data you pass in).
+// IMPORTANT RULES
+//  - Two people who share a child are NOT assumed to be married.
+//    A marriage exists only if someone recorded it (SpouseLink).
+//  - "Unknown" parents are placeholder people. They never get a
+//    marriage; they only stand in for a real person to be named later.
+//  - Nothing is copied to other people automatically. Whenever a link
+//    could affect somebody else, the caller must say so explicitly.
+//  - Every write function is PURE: it returns NEW data and never
+//    changes the data you pass in. A failed action returns the data
+//    untouched with ok=false.
 // =====================================================================
 
 export type Gender = "Male" | "Female" | "Other";
+
+export type SpouseStatus =
+  | "married"
+  | "partner"
+  | "divorced"
+  | "separated"
+  | "widowed";
+
+export const SPOUSE_STATUSES: SpouseStatus[] = [
+  "married",
+  "partner",
+  "divorced",
+  "separated",
+  "widowed",
+];
 
 export interface Person {
   id: string;
   name: string;
   gender: Gender;
   dob: string;
-  /** true = "Father (unknown)" style stand-in that the user can name later */
+  /** true = "Father (unknown)" style stand-in the user can name later */
   placeholder?: boolean;
 }
 
@@ -31,7 +54,7 @@ export interface ParentLink {
 export interface SpouseLink {
   person1Id: string;
   person2Id: string;
-  status: "married" | "divorced" | "widowed" | "separated";
+  status: SpouseStatus;
 }
 
 export interface FamilyDataV2 {
@@ -48,6 +71,9 @@ export type RelativeKind =
   | "Brother"
   | "Sister";
 
+export type SiblingType = "full" | "fatherOnly" | "motherOnly";
+export type SiblingKind = "full" | "half" | "unconfirmed";
+
 export interface PersonInput {
   name: string;
   gender: Gender;
@@ -59,6 +85,20 @@ export interface ActionResult {
   ok: boolean;
   message: string;
   personId?: string;
+}
+
+export interface AddRelativeOptions {
+  /** Child: the other parent. undefined / null = "not recorded". */
+  otherParentId?: string | null;
+  /** Brother/Sister: full (default) or half through father / mother. */
+  siblingType?: SiblingType;
+  /** Father/Mother: brothers/sisters who should ALSO get this parent. */
+  alsoParentOfIds?: string[];
+  /** Father/Mother: relationship between the new parent and the other
+   *  parent already recorded. Default "none" = do not record any. */
+  parentsPartnership?: SpouseStatus | "none";
+  /** Spouse: married (default) or unmarried partner ... */
+  spouseStatus?: SpouseStatus;
 }
 
 // ---------------------------------------------------------------------
@@ -82,10 +122,7 @@ export function newId(): string {
   );
 }
 
-export function findPerson(
-  id: string,
-  persons: Person[]
-): Person | undefined {
+export function findPerson(id: string, persons: Person[]): Person | undefined {
   return persons.find((p) => p.id === id);
 }
 
@@ -97,8 +134,18 @@ function uniqueIds(ids: string[]): string[] {
   return Array.from(new Set(ids));
 }
 
+function sameSet(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((x) => b.includes(x));
+}
+
 function fail(data: FamilyDataV2, message: string): ActionResult {
   return { data, ok: false, message };
+}
+
+function idsToPersons(ids: string[], persons: Person[]): Person[] {
+  return ids
+    .map((id) => persons.find((p) => p.id === id))
+    .filter((p): p is Person => p !== undefined);
 }
 
 // ---------------------------------------------------------------------
@@ -134,19 +181,48 @@ export function getSpouseIds(
   );
 }
 
-function sameSet(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((x) => b.includes(x));
+export function getSpouseStatus(
+  aId: string,
+  bId: string,
+  spouseLinks: SpouseLink[]
+): SpouseStatus | null {
+  const link = spouseLinks.find(
+    (s) =>
+      (s.person1Id === aId && s.person2Id === bId) ||
+      (s.person1Id === bId && s.person2Id === aId)
+  );
+  return link ? link.status : null;
+}
+
+/** People who share at least one child with this person. */
+export function getCoParentIds(
+  personId: string,
+  parentLinks: ParentLink[]
+): string[] {
+  const result: string[] = [];
+  getChildIds(personId, parentLinks).forEach((cid) => {
+    getParentIds(cid, parentLinks).forEach((pid) => {
+      if (pid !== personId) result.push(pid);
+    });
+  });
+  return uniqueIds(result);
+}
+
+/** Spouses/partners AND people who simply share a child. */
+export function getPartnerIds(
+  personId: string,
+  parentLinks: ParentLink[],
+  spouseLinks: SpouseLink[]
+): string[] {
+  return uniqueIds([
+    ...getSpouseIds(personId, spouseLinks),
+    ...getCoParentIds(personId, parentLinks),
+  ]);
 }
 
 // ---------------------------------------------------------------------
 // Readers (calculated relationships)
 // ---------------------------------------------------------------------
-
-function idsToPersons(ids: string[], persons: Person[]): Person[] {
-  return ids
-    .map((id) => persons.find((p) => p.id === id))
-    .filter((p): p is Person => p !== undefined);
-}
 
 export function getParents(
   personId: string,
@@ -172,7 +248,7 @@ export function getSpouses(
   return idsToPersons(getSpouseIds(personId, spouseLinks), persons);
 }
 
-/** Everyone who shares at least one parent (full AND half siblings). */
+/** Everyone who shares at least one parent (full, half or unconfirmed). */
 export function getSiblingIds(
   personId: string,
   parentLinks: ParentLink[]
@@ -193,27 +269,39 @@ export function getSiblings(
   return idsToPersons(getSiblingIds(personId, parentLinks), persons);
 }
 
-/** Siblings with exactly the same set of parents. */
+/**
+ * How are two people related as brothers/sisters?
+ *   "full"        both have the same two (or more) parents recorded
+ *   "half"        they share a parent AND each has a parent the other lacks
+ *   "unconfirmed" they share a parent but one of them has no second
+ *                 parent recorded, so we cannot tell full from half
+ *   null          not siblings
+ */
+export function getSiblingKind(
+  aId: string,
+  bId: string,
+  parentLinks: ParentLink[]
+): SiblingKind | null {
+  if (aId === bId) return null;
+  const a = getParentIds(aId, parentLinks);
+  const b = getParentIds(bId, parentLinks);
+  const shared = a.filter((x) => b.includes(x));
+  if (shared.length === 0) return null;
+  if (a.length >= 2 && sameSet(a, b)) return "full";
+  const aOnly = a.filter((x) => !b.includes(x));
+  const bOnly = b.filter((x) => !a.includes(x));
+  if (aOnly.length > 0 && bOnly.length > 0) return "half";
+  return "unconfirmed";
+}
+
+/** Siblings that are CONFIRMED full siblings. */
 export function getFullSiblingIds(
   personId: string,
   parentLinks: ParentLink[]
 ): string[] {
-  const mine = getParentIds(personId, parentLinks);
-  if (mine.length === 0) return [];
-  return getSiblingIds(personId, parentLinks).filter((sid) =>
-    sameSet(getParentIds(sid, parentLinks), mine)
+  return getSiblingIds(personId, parentLinks).filter(
+    (sid) => getSiblingKind(personId, sid, parentLinks) === "full"
   );
-}
-
-export function isHalfSibling(
-  aId: string,
-  bId: string,
-  parentLinks: ParentLink[]
-): boolean {
-  const a = getParentIds(aId, parentLinks);
-  const b = getParentIds(bId, parentLinks);
-  const shared = a.some((x) => b.includes(x));
-  return shared && !sameSet(a, b);
 }
 
 export function areSiblings(
@@ -221,7 +309,7 @@ export function areSiblings(
   bId: string,
   parentLinks: ParentLink[]
 ): boolean {
-  return aId !== bId && getSiblingIds(aId, parentLinks).includes(bId);
+  return getSiblingKind(aId, bId, parentLinks) !== null;
 }
 
 export function getGrandParents(
@@ -259,7 +347,6 @@ export function getParentsSiblings(
   parentIds.forEach((pid) => {
     result.push(...getSiblings(pid, parentLinks, persons));
   });
-  // a parent's sibling can never be one of the person's own parents
   return uniquePersons(result).filter((p) => !parentIds.includes(p.id));
 }
 
@@ -360,20 +447,78 @@ export function getDescendants(
 }
 
 // ---------------------------------------------------------------------
-// Low-level link writers (pure)
+// Link rules (cycles, limits) and low-level writers
 // ---------------------------------------------------------------------
 
+/** Is `candidateId` somewhere below `ancestorId` in the tree? */
+export function isDescendantOf(
+  candidateId: string,
+  ancestorId: string,
+  parentLinks: ParentLink[]
+): boolean {
+  const seen = new Set<string>();
+  const stack = [ancestorId];
+  while (stack.length > 0) {
+    const current = stack.pop() as string;
+    for (const cid of getChildIds(current, parentLinks)) {
+      if (cid === candidateId) return true;
+      if (!seen.has(cid)) {
+        seen.add(cid);
+        stack.push(cid);
+      }
+    }
+  }
+  return false;
+}
+
+export function canAddParentLink(
+  parentLinks: ParentLink[],
+  childId: string,
+  parentId: string,
+  type: ParentLink["type"] = "biological"
+): { ok: boolean; reason?: string } {
+  if (childId === parentId) {
+    return { ok: false, reason: "a person cannot be their own parent" };
+  }
+  if (isDescendantOf(parentId, childId, parentLinks)) {
+    return {
+      ok: false,
+      reason: "this would make a person their own ancestor (a loop)",
+    };
+  }
+  const exists = parentLinks.some(
+    (l) => l.childId === childId && l.parentId === parentId
+  );
+  if (!exists && type === "biological") {
+    const bio = parentLinks.filter(
+      (l) => l.childId === childId && l.type === "biological"
+    ).length;
+    if (bio >= 2) {
+      return { ok: false, reason: "a person can have at most 2 birth parents" };
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * Adds a parent link. If the link is not allowed (loop, too many
+ * parents ...) the links are returned unchanged. Use canAddParentLink
+ * first when you need to show the reason.
+ */
 export function addParentLink(
   childId: string,
   parentId: string,
-  parentLinks: ParentLink[]
+  parentLinks: ParentLink[],
+  type: ParentLink["type"] = "biological"
 ): ParentLink[] {
-  if (childId === parentId) return parentLinks;
   const exists = parentLinks.some(
     (l) => l.childId === childId && l.parentId === parentId
   );
   if (exists) return parentLinks;
-  return [...parentLinks, { childId, parentId, type: "biological" }];
+  if (!canAddParentLink(parentLinks, childId, parentId, type).ok) {
+    return parentLinks;
+  }
+  return [...parentLinks, { childId, parentId, type }];
 }
 
 export function addChildLink(
@@ -384,10 +529,29 @@ export function addChildLink(
   return addParentLink(childId, parentId, parentLinks);
 }
 
+export function canAddSpouseLink(
+  parentLinks: ParentLink[],
+  aId: string,
+  bId: string
+): { ok: boolean; reason?: string } {
+  if (aId === bId) {
+    return { ok: false, reason: "a person cannot be their own spouse" };
+  }
+  if (
+    getParentIds(aId, parentLinks).includes(bId) ||
+    getParentIds(bId, parentLinks).includes(aId)
+  ) {
+    return { ok: false, reason: "a parent and child cannot be spouses" };
+  }
+  return { ok: true };
+}
+
+/** Adds a couple, or changes the status if they are already linked. */
 export function addSpouseLink(
   person1Id: string,
   person2Id: string,
-  spouseLinks: SpouseLink[]
+  spouseLinks: SpouseLink[],
+  status: SpouseStatus = "married"
 ): SpouseLink[] {
   if (person1Id === person2Id) return spouseLinks;
   const exists = spouseLinks.some(
@@ -395,21 +559,125 @@ export function addSpouseLink(
       (s.person1Id === person1Id && s.person2Id === person2Id) ||
       (s.person1Id === person2Id && s.person2Id === person1Id)
   );
-  if (exists) return spouseLinks;
-  return [...spouseLinks, { person1Id, person2Id, status: "married" }];
+  if (exists) {
+    return spouseLinks.map((s) =>
+      (s.person1Id === person1Id && s.person2Id === person2Id) ||
+      (s.person1Id === person2Id && s.person2Id === person1Id)
+        ? { ...s, status }
+        : s
+    );
+  }
+  return [...spouseLinks, { person1Id, person2Id, status }];
 }
 
-/** Give `newSiblingId` the same parents as `existingPersonId`. */
-export function addSiblingLinks(
-  existingPersonId: string,
-  newSiblingId: string,
+// ---------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------
+
+export interface DataIssue {
+  severity: "error" | "warning";
+  message: string;
+}
+
+/** Returns the ids of one parent loop (A -> B -> A), or null. */
+export function findParentCycle(
+  persons: Person[],
   parentLinks: ParentLink[]
-): ParentLink[] {
-  let links = parentLinks;
-  getParentIds(existingPersonId, parentLinks).forEach((parentId) => {
-    links = addParentLink(newSiblingId, parentId, links);
+): string[] | null {
+  const state = new Map<string, 1 | 2>(); // 1 = in progress, 2 = done
+  const path: string[] = [];
+  let found: string[] | null = null;
+
+  const visit = (id: string): void => {
+    if (found) return;
+    state.set(id, 1);
+    path.push(id);
+    for (const pid of getParentIds(id, parentLinks)) {
+      if (found) break;
+      const s = state.get(pid);
+      if (s === 1) {
+        found = [...path.slice(path.indexOf(pid)), pid];
+      } else if (s === undefined) {
+        visit(pid);
+      }
+    }
+    path.pop();
+    state.set(id, 2);
+  };
+
+  for (const p of persons) {
+    if (found) break;
+    if (!state.has(p.id)) visit(p.id);
+  }
+  return found;
+}
+
+export function validateData(data: FamilyDataV2): DataIssue[] {
+  const issues: DataIssue[] = [];
+  const err = (message: string) => issues.push({ severity: "error", message });
+  const nameOf = (id: string) =>
+    data.persons.find((p) => p.id === id)?.name ?? "(missing person)";
+
+  const ids = new Set<string>();
+  data.persons.forEach((p) => {
+    if (ids.has(p.id)) err(`Two people share the same id (${p.name}).`);
+    ids.add(p.id);
+    if (!p.name.trim()) err("A person has no name.");
   });
-  return links;
+
+  const pairs = new Set<string>();
+  data.parentLinks.forEach((l) => {
+    if (!ids.has(l.childId) || !ids.has(l.parentId)) {
+      err("A parent link points to a person who does not exist.");
+      return;
+    }
+    if (l.childId === l.parentId) {
+      err(`${nameOf(l.childId)} is linked as their own parent.`);
+    }
+    const key = `${l.childId}>${l.parentId}`;
+    if (pairs.has(key)) {
+      err(`${nameOf(l.childId)} has the same parent recorded twice.`);
+    }
+    pairs.add(key);
+  });
+
+  data.persons.forEach((p) => {
+    const bio = data.parentLinks.filter(
+      (l) => l.childId === p.id && l.type === "biological"
+    ).length;
+    if (bio > 2) err(`${p.name} has more than 2 birth parents.`);
+  });
+
+  const cycle = findParentCycle(data.persons, data.parentLinks);
+  if (cycle) {
+    err(
+      `Parent loop found: ${cycle.map((id) => nameOf(id)).join(" -> ")}.`
+    );
+  }
+
+  const couples = new Set<string>();
+  data.spouseLinks.forEach((s) => {
+    if (!ids.has(s.person1Id) || !ids.has(s.person2Id)) {
+      err("A spouse link points to a person who does not exist.");
+      return;
+    }
+    if (s.person1Id === s.person2Id) {
+      err(`${nameOf(s.person1Id)} is linked as their own spouse.`);
+      return;
+    }
+    const key = [s.person1Id, s.person2Id].sort().join("&");
+    if (couples.has(key)) {
+      err(`${nameOf(s.person1Id)} and ${nameOf(s.person2Id)} are linked twice.`);
+    }
+    couples.add(key);
+    if (!canAddSpouseLink(data.parentLinks, s.person1Id, s.person2Id).ok) {
+      err(
+        `${nameOf(s.person1Id)} and ${nameOf(s.person2Id)} are parent and child but linked as a couple.`
+      );
+    }
+  });
+
+  return issues;
 }
 
 // ---------------------------------------------------------------------
@@ -461,6 +729,7 @@ export function updatePerson(
   if (existing.placeholder && fields.name !== undefined) {
     delete updated.placeholder; // once a real name is given it is a real person
   }
+  // editing never touches links, so no relationship can be lost here
   return {
     data: {
       ...data,
@@ -472,27 +741,17 @@ export function updatePerson(
   };
 }
 
-export function deletePerson(data: FamilyDataV2, id: string): ActionResult {
-  const existing = findPerson(id, data.persons);
-  if (!existing) return fail(data, "Person not found.");
+// ---- cleaning up ------------------------------------------------------
 
-  let persons = data.persons.filter((p) => p.id !== id);
-  let parentLinks = data.parentLinks.filter(
-    (l) => l.childId !== id && l.parentId !== id
-  );
-  let spouseLinks = data.spouseLinks.filter(
-    (s) => s.person1Id !== id && s.person2Id !== id
-  );
-
-  // clean up "unknown" placeholder parents that no longer have any child
+/** Removes "unknown" stand-ins that no longer have any child. */
+function removeChildlessPlaceholders(data: FamilyDataV2): FamilyDataV2 {
+  let { persons, parentLinks, spouseLinks } = data;
   let changed = true;
   while (changed) {
     changed = false;
     const orphanIds = persons
       .filter(
-        (p) =>
-          p.placeholder &&
-          !parentLinks.some((l) => l.parentId === p.id)
+        (p) => p.placeholder && !parentLinks.some((l) => l.parentId === p.id)
       )
       .map((p) => p.id);
     if (orphanIds.length > 0) {
@@ -507,23 +766,183 @@ export function deletePerson(data: FamilyDataV2, id: string): ActionResult {
       );
     }
   }
+  return { persons, parentLinks, spouseLinks };
+}
+
+// ---- deleting -----------------------------------------------------------
+
+export interface DeletionImpact {
+  person: Person;
+  children: Person[];
+  spouses: Person[];
+  /** brothers/sisters who would stop being connected to each other */
+  disconnectedSiblings: Person[];
+}
+
+export function getDeletionImpact(
+  data: FamilyDataV2,
+  id: string
+): DeletionImpact | null {
+  const person = findPerson(id, data.persons);
+  if (!person) return null;
+
+  const kidIds = getChildIds(id, data.parentLinks);
+  const linksAfter = data.parentLinks.filter(
+    (l) => l.parentId !== id && l.childId !== id
+  );
+  const lost = new Set<string>();
+  for (let i = 0; i < kidIds.length; i++) {
+    for (let j = i + 1; j < kidIds.length; j++) {
+      if (
+        areSiblings(kidIds[i], kidIds[j], data.parentLinks) &&
+        !areSiblings(kidIds[i], kidIds[j], linksAfter)
+      ) {
+        lost.add(kidIds[i]);
+        lost.add(kidIds[j]);
+      }
+    }
+  }
 
   return {
-    data: { persons, parentLinks, spouseLinks },
+    person,
+    children: idsToPersons(kidIds, data.persons),
+    spouses: getSpouses(id, data.spouseLinks, data.persons),
+    disconnectedSiblings: idsToPersons(Array.from(lost), data.persons),
+  };
+}
+
+export interface DeleteOptions {
+  /**
+   * When the person has children: keep them as an "unknown" stand-in so
+   * every child, brother/sister and marriage stays connected.
+   */
+  keepAsUnknown?: boolean;
+}
+
+export function deletePerson(
+  data: FamilyDataV2,
+  id: string,
+  options: DeleteOptions = {}
+): ActionResult {
+  const existing = findPerson(id, data.persons);
+  if (!existing) return fail(data, "Person not found.");
+
+  const hasChildren = getChildIds(id, data.parentLinks).length > 0;
+
+  if (options.keepAsUnknown && hasChildren) {
+    const role =
+      existing.gender === "Male"
+        ? "Father"
+        : existing.gender === "Female"
+          ? "Mother"
+          : "Parent";
+    const firstChild = getChildren(id, data.parentLinks, data.persons)[0];
+    const standIn: Person = {
+      id: existing.id,
+      name: `${role} of ${firstChild.name} (unknown)`,
+      gender: existing.gender,
+      dob: "",
+      placeholder: true,
+    };
+    return {
+      data: {
+        ...data,
+        persons: data.persons.map((p) => (p.id === id ? standIn : p)),
+      },
+      ok: true,
+      message: `${existing.name} removed. An unknown ${role.toLowerCase()} was kept so the family stays connected.`,
+      personId: id,
+    };
+  }
+
+  const reduced: FamilyDataV2 = {
+    persons: data.persons.filter((p) => p.id !== id),
+    parentLinks: data.parentLinks.filter(
+      (l) => l.childId !== id && l.parentId !== id
+    ),
+    spouseLinks: data.spouseLinks.filter(
+      (s) => s.person1Id !== id && s.person2Id !== id
+    ),
+  };
+
+  return {
+    data: removeChildlessPlaceholders(reduced),
     ok: true,
     message: `${existing.name} deleted.`,
   };
 }
 
-export interface AddRelativeOptions {
-  /**
-   * Only used when adding a Child.
-   *   undefined -> choose automatically (the only current spouse, if any)
-   *   null      -> no second parent
-   *   string    -> id of the other parent (must be a spouse of the person)
-   */
-  otherParentId?: string | null;
+/** Removes ONE parent link (e.g. a wrong father), nothing else. */
+export function removeParentLink(
+  data: FamilyDataV2,
+  childId: string,
+  parentId: string
+): ActionResult {
+  const child = findPerson(childId, data.persons);
+  const parent = findPerson(parentId, data.persons);
+  if (!child || !parent) return fail(data, "Person not found.");
+  if (
+    !data.parentLinks.some(
+      (l) => l.childId === childId && l.parentId === parentId
+    )
+  ) {
+    return fail(data, `${parent.name} is not a parent of ${child.name}.`);
+  }
+  const reduced: FamilyDataV2 = {
+    ...data,
+    parentLinks: data.parentLinks.filter(
+      (l) => !(l.childId === childId && l.parentId === parentId)
+    ),
+  };
+  return {
+    data: removeChildlessPlaceholders(reduced),
+    ok: true,
+    message: `${parent.name} is no longer recorded as a parent of ${child.name}.`,
+  };
 }
+
+/** Sets, changes (status) or removes (status = null) a couple link. */
+export function setPartnership(
+  data: FamilyDataV2,
+  aId: string,
+  bId: string,
+  status: SpouseStatus | null
+): ActionResult {
+  const a = findPerson(aId, data.persons);
+  const b = findPerson(bId, data.persons);
+  if (!a || !b) return fail(data, "Person not found.");
+
+  if (status === null) {
+    return {
+      data: {
+        ...data,
+        spouseLinks: data.spouseLinks.filter(
+          (s) =>
+            !(
+              (s.person1Id === aId && s.person2Id === bId) ||
+              (s.person1Id === bId && s.person2Id === aId)
+            )
+        ),
+      },
+      ok: true,
+      message: `The couple link between ${a.name} and ${b.name} was removed.`,
+    };
+  }
+
+  const check = canAddSpouseLink(data.parentLinks, aId, bId);
+  if (!check.ok) return fail(data, `Not allowed: ${check.reason}.`);
+
+  return {
+    data: {
+      ...data,
+      spouseLinks: addSpouseLink(aId, bId, data.spouseLinks, status),
+    },
+    ok: true,
+    message: `${a.name} and ${b.name}: ${status}.`,
+  };
+}
+
+// ---- adding relatives ---------------------------------------------------
 
 export function addRelative(
   data: FamilyDataV2,
@@ -539,14 +958,14 @@ export function addRelative(
   switch (kind) {
     case "Father":
     case "Mother":
-      return addParentOf(data, selected, kind, input);
+      return addParentOf(data, selected, kind, input, options);
     case "Spouse":
-      return addSpouseOf(data, selected, input);
+      return addSpouseOf(data, selected, input, options);
     case "Child":
       return addChildOf(data, selected, input, options);
     case "Brother":
     case "Sister":
-      return addSiblingOf(data, selected, kind, input);
+      return addSiblingOf(data, selected, kind, input, options);
     default:
       return fail(data, "Unknown relationship.");
   }
@@ -558,67 +977,87 @@ function addParentOf(
   data: FamilyDataV2,
   selected: Person,
   kind: "Father" | "Mother",
-  input: PersonInput
+  input: PersonInput,
+  options: AddRelativeOptions
 ): ActionResult {
-  const gender: Gender = kind === "Father" ? "Male" : "Female";
+  const role: Gender = kind === "Father" ? "Male" : "Female";
   const currentParents = getParents(selected.id, data.parentLinks, data.persons);
-  const sameRole = currentParents.find((p) => p.gender === gender);
+  const sameRole = currentParents.find((p) => p.gender === role);
+
+  let persons = data.persons;
+  let parentLinks = data.parentLinks;
+  let target: Person;
 
   if (sameRole) {
-    if (sameRole.placeholder) {
-      // fill in the "unknown" stand-in instead of creating a duplicate
-      const filled: Person = {
-        ...sameRole,
-        name: input.name.trim(),
-        dob: input.dob || sameRole.dob,
-      };
-      delete filled.placeholder;
-      return {
-        data: {
-          ...data,
-          persons: data.persons.map((p) => (p.id === sameRole.id ? filled : p)),
-        },
-        ok: true,
-        message: `${kind} saved as ${filled.name}.`,
-        personId: filled.id,
-      };
+    if (!sameRole.placeholder) {
+      return fail(
+        data,
+        `${selected.name} already has a ${kind.toLowerCase()} (${sameRole.name}). Select ${sameRole.name} and use Edit instead.`
+      );
     }
-    return fail(
-      data,
-      `${selected.name} already has a ${kind.toLowerCase()} (${sameRole.name}). Select ${sameRole.name} and use Edit instead.`
-    );
+    // fill in the "unknown" stand-in instead of creating a duplicate
+    target = {
+      ...sameRole,
+      name: input.name.trim(),
+      dob: input.dob || sameRole.dob,
+    };
+    delete target.placeholder;
+    persons = persons.map((p) => (p.id === sameRole.id ? target : p));
+  } else {
+    target = makePerson({ ...input, gender: role });
+    const check = canAddParentLink(parentLinks, selected.id, target.id);
+    if (!check.ok) {
+      return fail(data, `${selected.name} cannot get another parent: ${check.reason}.`);
+    }
+    persons = [...persons, target];
+    parentLinks = addParentLink(selected.id, target.id, parentLinks);
   }
 
-  const parent = makePerson({ ...input, gender });
+  // brothers/sisters who should ALSO get this parent (explicit only)
+  const siblingIds = getSiblingIds(selected.id, data.parentLinks);
+  const also = (options.alsoParentOfIds ?? []).filter(
+    (sid) => sid !== selected.id
+  );
+  for (const sid of also) {
+    const sib = findPerson(sid, persons);
+    if (!sib || !siblingIds.includes(sid)) {
+      return fail(data, "You can only share a parent with a brother or sister.");
+    }
+    const hasRole = getParents(sid, parentLinks, persons).some(
+      (p) => p.gender === role && p.id !== target.id
+    );
+    if (hasRole) {
+      return fail(
+        data,
+        `${sib.name} already has a ${kind.toLowerCase()}, so ${target.name} cannot be added there.`
+      );
+    }
+    const check = canAddParentLink(parentLinks, sid, target.id);
+    if (!check.ok) {
+      return fail(data, `${sib.name} cannot get another parent: ${check.reason}.`);
+    }
+    parentLinks = addParentLink(sid, target.id, parentLinks);
+  }
 
-  // the new parent is also the parent of every FULL sibling
-  const childIds = [
-    selected.id,
-    ...getFullSiblingIds(selected.id, data.parentLinks),
-  ];
-  let parentLinks = data.parentLinks;
-  childIds.forEach((cid) => {
-    parentLinks = addParentLink(cid, parent.id, parentLinks);
-  });
-
-  // ... and is the partner of the parent(s) already recorded
+  // relationship between the new parent and the other parent: only if asked
   let spouseLinks = data.spouseLinks;
-  currentParents.forEach((existingParent) => {
-    spouseLinks = addSpouseLink(existingParent.id, parent.id, spouseLinks);
-  });
+  const partnership = options.parentsPartnership ?? "none";
+  if (partnership !== "none") {
+    currentParents
+      .filter((p) => p.id !== target.id)
+      .forEach((other) => {
+        spouseLinks = addSpouseLink(other.id, target.id, spouseLinks, partnership);
+      });
+  }
 
+  const extra = also.length > 0 ? ` Also recorded for ${also.length} brother(s)/sister(s).` : "";
   return {
-    data: {
-      persons: [...data.persons, parent],
-      parentLinks,
-      spouseLinks,
-    },
+    data: { persons, parentLinks, spouseLinks },
     ok: true,
-    message:
-      childIds.length > 1
-        ? `${kind} ${parent.name} added for ${selected.name} and their ${childIds.length - 1} brother(s)/sister(s).`
-        : `${kind} ${parent.name} added.`,
-    personId: parent.id,
+    message: sameRole
+      ? `${kind} saved as ${target.name}.${extra}`
+      : `${kind} ${target.name} added.${extra}`,
+    personId: target.id,
   };
 }
 
@@ -627,17 +1066,22 @@ function addParentOf(
 function addSpouseOf(
   data: FamilyDataV2,
   selected: Person,
-  input: PersonInput
+  input: PersonInput,
+  options: AddRelativeOptions
 ): ActionResult {
   const spouse = makePerson(input);
+  const status = options.spouseStatus ?? "married";
   return {
     data: {
       ...data,
       persons: [...data.persons, spouse],
-      spouseLinks: addSpouseLink(selected.id, spouse.id, data.spouseLinks),
+      spouseLinks: addSpouseLink(selected.id, spouse.id, data.spouseLinks, status),
     },
     ok: true,
-    message: `${spouse.name} added as spouse of ${selected.name}.`,
+    message:
+      status === "married"
+        ? `${spouse.name} added as spouse of ${selected.name}.`
+        : `${spouse.name} added as ${status} of ${selected.name}.`,
     personId: spouse.id,
   };
 }
@@ -651,30 +1095,16 @@ function addChildOf(
   options: AddRelativeOptions
 ): ActionResult {
   const child = makePerson(input);
-
-  let otherParentId: string | null = null;
-  if (options.otherParentId === undefined) {
-    const current = data.spouseLinks.filter(
-      (s) =>
-        s.status === "married" &&
-        (s.person1Id === selected.id || s.person2Id === selected.id)
-    );
-    if (current.length === 1) {
-      otherParentId =
-        current[0].person1Id === selected.id
-          ? current[0].person2Id
-          : current[0].person1Id;
-    }
-  } else if (options.otherParentId !== null) {
-    if (!getSpouseIds(selected.id, data.spouseLinks).includes(options.otherParentId)) {
-      return fail(data, "The other parent must be a spouse of the selected person.");
-    }
-    otherParentId = options.otherParentId;
-  }
-
   let parentLinks = addParentLink(child.id, selected.id, data.parentLinks);
-  if (otherParentId) {
-    parentLinks = addParentLink(child.id, otherParentId, parentLinks);
+
+  // the other parent is NEVER guessed: it is only set when chosen
+  if (typeof options.otherParentId === "string") {
+    const other = findPerson(options.otherParentId, data.persons);
+    if (!other) return fail(data, "The other parent was not found.");
+    if (other.id === selected.id) {
+      return fail(data, "The other parent must be a different person.");
+    }
+    parentLinks = addParentLink(child.id, other.id, parentLinks);
   }
 
   return {
@@ -691,76 +1121,162 @@ function addSiblingOf(
   data: FamilyDataV2,
   selected: Person,
   kind: "Brother" | "Sister",
-  input: PersonInput
+  input: PersonInput,
+  options: AddRelativeOptions
 ): ActionResult {
+  const siblingType = options.siblingType ?? "full";
   const gender: Gender = kind === "Brother" ? "Male" : "Female";
   const sibling = makePerson({ ...input, gender });
 
-  let persons = [...data.persons];
+  const persons = [...data.persons];
   let parentLinks = data.parentLinks;
-  let spouseLinks = data.spouseLinks;
-  let createdPlaceholders = false;
+  const createdFor: string[] = [];
 
-  let parentIds = getParentIds(selected.id, parentLinks);
+  // Make sure the selected person has a father AND a mother entry.
+  // Missing ones become "unknown" stand-ins (never married to anyone).
+  const parents = getParents(selected.id, parentLinks, persons);
+  let father = parents.find((p) => p.gender === "Male");
+  let mother = parents.find((p) => p.gender === "Female");
+  let count = parents.length;
 
-  if (parentIds.length === 0) {
-    // Siblings need parents to hang from. Make "unknown" ones.
-    const father = makePerson(
+  if (!father && count < 2) {
+    father = makePerson(
       { name: `Father of ${selected.name} (unknown)`, gender: "Male", dob: "" },
       true
     );
-    const mother = makePerson(
+    persons.push(father);
+    parentLinks = addParentLink(selected.id, father.id, parentLinks);
+    count += 1;
+    createdFor.push("father");
+  }
+  if (!mother && count < 2) {
+    mother = makePerson(
       { name: `Mother of ${selected.name} (unknown)`, gender: "Female", dob: "" },
       true
     );
-    persons = [...persons, father, mother];
-    spouseLinks = addSpouseLink(father.id, mother.id, spouseLinks);
-    parentLinks = addParentLink(selected.id, father.id, parentLinks);
+    persons.push(mother);
     parentLinks = addParentLink(selected.id, mother.id, parentLinks);
-    parentIds = [father.id, mother.id];
-    createdPlaceholders = true;
+    count += 1;
+    createdFor.push("mother");
   }
 
-  persons = [...persons, sibling];
-  parentIds.forEach((pid) => {
-    parentLinks = addParentLink(sibling.id, pid, parentLinks);
+  let shared: Person[];
+  if (siblingType === "full") {
+    shared = getParents(selected.id, parentLinks, persons);
+  } else if (siblingType === "fatherOnly") {
+    if (!father) {
+      return fail(data, `${selected.name} has no father recorded to share.`);
+    }
+    shared = [father];
+  } else {
+    if (!mother) {
+      return fail(data, `${selected.name} has no mother recorded to share.`);
+    }
+    shared = [mother];
+  }
+
+  persons.push(sibling);
+  shared.forEach((p) => {
+    parentLinks = addParentLink(sibling.id, p.id, parentLinks);
   });
 
+  // half sibling: the OTHER side is a different, unknown person
+  if (siblingType !== "full") {
+    const otherRole: Gender = siblingType === "fatherOnly" ? "Female" : "Male";
+    const otherParent = makePerson(
+      {
+        name: `${otherRole === "Female" ? "Mother" : "Father"} of ${sibling.name} (unknown)`,
+        gender: otherRole,
+        dob: "",
+      },
+      true
+    );
+    persons.push(otherParent);
+    parentLinks = addParentLink(sibling.id, otherParent.id, parentLinks);
+  }
+
+  const half =
+    siblingType === "full"
+      ? ""
+      : ` (half ${kind.toLowerCase()}, same ${siblingType === "fatherOnly" ? "father" : "mother"})`;
+  const note =
+    createdFor.length > 0
+      ? ` ${selected.name}'s ${createdFor.join(" and ")} ${createdFor.length > 1 ? "were" : "was"} not recorded yet, so "unknown" stand-in${createdFor.length > 1 ? "s were" : " was"} created - you can name ${createdFor.length > 1 ? "them" : "it"} later.`
+      : "";
+
   return {
-    data: { persons, parentLinks, spouseLinks },
+    data: { persons, parentLinks, spouseLinks: data.spouseLinks },
     ok: true,
-    message: createdPlaceholders
-      ? `${kind} ${sibling.name} added. ${selected.name}'s parents were not recorded yet, so two "unknown" parents were created - you can name them later.`
-      : `${kind} ${sibling.name} added.`,
+    message: `${kind} ${sibling.name} added${half}.${note}`,
     personId: sibling.id,
   };
 }
 
 // ---------------------------------------------------------------------
-// Loading saved data safely
+// Who can be the other parent of a new child?
+// ---------------------------------------------------------------------
+
+export interface PartnerCandidate {
+  person: Person;
+  label: string;
+}
+
+export function getPartnerCandidates(
+  data: FamilyDataV2,
+  personId: string
+): PartnerCandidate[] {
+  const out: PartnerCandidate[] = [];
+  getSpouseIds(personId, data.spouseLinks).forEach((id) => {
+    const person = findPerson(id, data.persons);
+    const status = getSpouseStatus(personId, id, data.spouseLinks);
+    if (person) out.push({ person, label: `${person.name} (${status})` });
+  });
+  getCoParentIds(personId, data.parentLinks).forEach((id) => {
+    if (out.some((c) => c.person.id === id)) return;
+    const person = findPerson(id, data.persons);
+    if (person) out.push({ person, label: `${person.name} (shares a child)` });
+  });
+  return out;
+}
+
+// ---------------------------------------------------------------------
+// Loading and restoring data safely
 // ---------------------------------------------------------------------
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;
 }
 
-/** Turns anything read from storage into valid FamilyDataV2. */
-export function normalizeData(raw: unknown): FamilyDataV2 {
-  if (!isRecord(raw)) return createEmptyFamilyData();
+const LINK_TYPES = ["biological", "adopted", "step", "foster"] as const;
 
-  const rawPersons = Array.isArray(raw.persons) ? raw.persons : [];
+/**
+ * Turns anything read from storage / a backup file into valid data.
+ * Anything invalid is dropped and listed in `issues`.
+ */
+export function sanitizeData(raw: unknown): {
+  data: FamilyDataV2;
+  issues: string[];
+} {
+  const issues: string[] = [];
+  if (!isRecord(raw)) {
+    return { data: createEmptyFamilyData(), issues };
+  }
+
   const persons: Person[] = [];
   const seen = new Set<string>();
-  rawPersons.forEach((r) => {
+  (Array.isArray(raw.persons) ? raw.persons : []).forEach((r) => {
     if (!isRecord(r)) return;
     const id = r.id === undefined || r.id === null ? "" : String(r.id);
-    if (!id || seen.has(id)) return;
+    if (!id || seen.has(id)) {
+      issues.push("A person without a unique id was skipped.");
+      return;
+    }
     seen.add(id);
     const gender: Gender =
       r.gender === "Male" || r.gender === "Female" ? r.gender : "Other";
     const person: Person = {
       id,
-      name: typeof r.name === "string" && r.name ? r.name : "Unknown",
+      name: typeof r.name === "string" && r.name.trim() ? r.name : "Unknown",
       gender,
       dob: typeof r.dob === "string" ? r.dob : "",
     };
@@ -768,20 +1284,30 @@ export function normalizeData(raw: unknown): FamilyDataV2 {
     persons.push(person);
   });
 
-  const types = ["biological", "adopted", "step", "foster"] as const;
-  const statuses = ["married", "divorced", "widowed", "separated"] as const;
+  const nameOf = (id: string) => persons.find((p) => p.id === id)?.name ?? id;
 
   let parentLinks: ParentLink[] = [];
   (Array.isArray(raw.parentLinks) ? raw.parentLinks : []).forEach((r) => {
     if (!isRecord(r)) return;
     const childId = String(r.childId);
     const parentId = String(r.parentId);
-    if (!seen.has(childId) || !seen.has(parentId)) return;
-    const type = types.find((t) => t === r.type) ?? "biological";
-    parentLinks = addParentLink(childId, parentId, parentLinks);
-    parentLinks = parentLinks.map((l) =>
-      l.childId === childId && l.parentId === parentId ? { ...l, type } : l
+    if (!seen.has(childId) || !seen.has(parentId)) {
+      issues.push("A parent link to a missing person was removed.");
+      return;
+    }
+    const type = LINK_TYPES.find((t) => t === r.type) ?? "biological";
+    const exists = parentLinks.some(
+      (l) => l.childId === childId && l.parentId === parentId
     );
+    if (exists) return;
+    const check = canAddParentLink(parentLinks, childId, parentId, type);
+    if (!check.ok) {
+      issues.push(
+        `Removed ${nameOf(parentId)} as parent of ${nameOf(childId)}: ${check.reason}.`
+      );
+      return;
+    }
+    parentLinks = [...parentLinks, { childId, parentId, type }];
   });
 
   let spouseLinks: SpouseLink[] = [];
@@ -789,24 +1315,33 @@ export function normalizeData(raw: unknown): FamilyDataV2 {
     if (!isRecord(r)) return;
     const a = String(r.person1Id);
     const b = String(r.person2Id);
-    if (!seen.has(a) || !seen.has(b)) return;
-    const before = spouseLinks.length;
-    spouseLinks = addSpouseLink(a, b, spouseLinks);
-    if (spouseLinks.length > before) {
-      const status = statuses.find((s) => s === r.status) ?? "married";
-      spouseLinks[spouseLinks.length - 1] = {
-        ...spouseLinks[spouseLinks.length - 1],
-        status,
-      };
+    if (!seen.has(a) || !seen.has(b)) {
+      issues.push("A couple link to a missing person was removed.");
+      return;
     }
+    const check = canAddSpouseLink(parentLinks, a, b);
+    if (!check.ok) {
+      issues.push(
+        `Removed couple ${nameOf(a)} & ${nameOf(b)}: ${check.reason}.`
+      );
+      return;
+    }
+    const status = SPOUSE_STATUSES.find((s) => s === r.status) ?? "married";
+    spouseLinks = addSpouseLink(a, b, spouseLinks, status);
   });
 
-  return { persons, parentLinks, spouseLinks };
+  return { data: { persons, parentLinks, spouseLinks }, issues };
+}
+
+export function normalizeData(raw: unknown): FamilyDataV2 {
+  return sanitizeData(raw).data;
 }
 
 /**
  * One-time conversion of the OLD storage format
  * (members + relationships linked by NAME) into the new format.
+ * Old data never recorded who was married to whom among parents, and
+ * neither does the conversion.
  */
 export function migrateLegacy(
   oldMembers: unknown,
@@ -820,14 +1355,15 @@ export function migrateLegacy(
     persons.push({
       id: m.id === undefined ? newId() : String(m.id),
       name: m.name,
-      gender: m.gender === "Female" ? "Female" : m.gender === "Male" ? "Male" : "Other",
+      gender:
+        m.gender === "Female" ? "Female" : m.gender === "Male" ? "Male" : "Other",
       dob: typeof m.dob === "string" ? m.dob : "",
     });
   });
 
   const byName = (n: unknown) => persons.find((p) => p.name === n);
-  let parentLinks: ParentLink[] = [];
-  let spouseLinks: SpouseLink[] = [];
+  const parentLinks: { childId: string; parentId: string }[] = [];
+  const spouseLinks: { person1Id: string; person2Id: string }[] = [];
 
   (Array.isArray(oldRelationships) ? oldRelationships : []).forEach((r) => {
     if (!isRecord(r)) return;
@@ -835,11 +1371,82 @@ export function migrateLegacy(
     const to = byName(r.to);
     if (!from || !to) return;
     if (r.relation === "Father Of" || r.relation === "Mother Of") {
-      parentLinks = addParentLink(to.id, from.id, parentLinks);
+      parentLinks.push({ childId: to.id, parentId: from.id });
     } else if (r.relation === "Husband Of" || r.relation === "Wife Of") {
-      spouseLinks = addSpouseLink(from.id, to.id, spouseLinks);
+      spouseLinks.push({ person1Id: from.id, person2Id: to.id });
     }
   });
 
-  return { persons, parentLinks, spouseLinks };
+  return sanitizeData({ persons, parentLinks, spouseLinks }).data;
+}
+
+// ---------------------------------------------------------------------
+// JSON backup and restore
+// ---------------------------------------------------------------------
+
+export const BACKUP_APP = "NamVamsam";
+export const BACKUP_FORMAT = 2;
+
+export function exportBackup(data: FamilyDataV2): string {
+  return JSON.stringify(
+    {
+      app: BACKUP_APP,
+      format: BACKUP_FORMAT,
+      exportedAt: new Date().toISOString(),
+      members: data.persons.length,
+      data,
+    },
+    null,
+    2
+  );
+}
+
+export type BackupResult =
+  | {
+      ok: true;
+      data: FamilyDataV2;
+      issues: string[];
+      members: number;
+      relations: number;
+    }
+  | { ok: false; error: string };
+
+/** Reads a backup file's text. Never throws. */
+export function parseBackup(text: string): BackupResult {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return { ok: false, error: "This file is not a valid backup (it is not JSON)." };
+  }
+  if (!isRecord(raw)) {
+    return { ok: false, error: "This file is not a valid backup." };
+  }
+
+  let candidate: unknown;
+  if (isRecord(raw.data) && Array.isArray(raw.data.persons)) {
+    candidate = raw.data; // our own backup file
+  } else if (Array.isArray(raw.persons)) {
+    candidate = raw; // bare data
+  } else if (Array.isArray(raw.members)) {
+    candidate = migrateLegacy(raw.members, raw.relationships); // very old format
+  } else {
+    return { ok: false, error: "This file does not contain any family data." };
+  }
+
+  const { data, issues } = sanitizeData(candidate);
+  if (data.persons.length === 0) {
+    return { ok: false, error: "The backup contains no family members." };
+  }
+  const problems = validateData(data).filter((i) => i.severity === "error");
+  if (problems.length > 0) {
+    return { ok: false, error: `The backup has a problem: ${problems[0].message}` };
+  }
+  return {
+    ok: true,
+    data,
+    issues,
+    members: data.persons.length,
+    relations: data.parentLinks.length + data.spouseLinks.length,
+  };
 }

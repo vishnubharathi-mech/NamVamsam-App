@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import MemberCard from "./MemberCard";
+import DeleteDialog from "./DeleteDialog";
 import {
     FamilyDataV2,
     Gender,
@@ -25,6 +26,7 @@ export default function AddMemberForm({
     const [gender, setGender] = useState<"" | Gender>("");
     const [dob, setDob] = useState("");
     const [editingId, setEditingId] = useState<string | null>(null);
+    const [deleteId, setDeleteId] = useState<string | null>(null);
     const [error, setError] = useState("");
 
     const isFirst = data.persons.length === 0;
@@ -68,18 +70,17 @@ export default function AddMemberForm({
         setActiveTab?.("family");
     }
 
-    function handleDelete(id: string, personName: string) {
-        const ok = window.confirm(
-            `Delete ${personName}? Their relationships will be removed, but their children and relatives stay in the tree.`
-        );
-        if (!ok) return;
-        const res = deletePerson(data, id);
+    function handleDeleteConfirmed(keepAsUnknown: boolean) {
+        if (!deleteId) return;
+        const res = deletePerson(data, deleteId, { keepAsUnknown });
         if (!res.ok) {
             setError(res.message);
+            setDeleteId(null);
             return;
         }
         setData(res.data);
-        if (editingId === id) resetForm();
+        if (editingId === deleteId) resetForm();
+        setDeleteId(null);
     }
 
     return (
@@ -165,13 +166,20 @@ export default function AddMemberForm({
                                     setDob(member.dob);
                                     setError("");
                                 }}
-                                onDelete={() =>
-                                    handleDelete(member.id, member.name)
-                                }
+                                onDelete={() => setDeleteId(member.id)}
                             />
                         ))}
                     </ul>
                 </div>
+            )}
+
+            {deleteId && (
+                <DeleteDialog
+                    data={data}
+                    personId={deleteId}
+                    onConfirm={handleDeleteConfirmed}
+                    onCancel={() => setDeleteId(null)}
+                />
             )}
         </div>
     );

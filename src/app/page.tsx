@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Header from "../components/Header";
 import AddMemberForm from "../components/AddMemberForm";
 import FamilyTree from "../components/FamilyTree";
@@ -12,8 +12,11 @@ import MessagesPage from "../components/MessagesPage";
 import {
   FamilyDataV2,
   createEmptyFamilyData,
-  normalizeData,
+  sanitizeData,
   migrateLegacy,
+  validateData,
+  exportBackup,
+  parseBackup,
 } from "../utils/genealogyEngineV2";
 
 // ONE place where the family is saved in the browser
@@ -25,6 +28,12 @@ export default function Home() {
   const [advancedMode, setAdvancedMode] = useState(false);
   const [activeTab, setActiveTab] = useState("family");
 
+  const [loadNotice, setLoadNotice] = useState<string[]>([]);
+  const [backupMsg, setBackupMsg] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
+  const [undoData, setUndoData] = useState<FamilyDataV2 | null>(null);
+
   // ---- load once --------------------------------------------------
   useEffect(() => {
     const load = () => {
@@ -32,7 +41,9 @@ export default function Home() {
         const saved = localStorage.getItem(STORAGE_KEY);
 
         if (saved) {
-          setData(normalizeData(JSON.parse(saved)));
+          const result = sanitizeData(JSON.parse(saved));
+          setData(result.data);
+          setLoadNotice(result.issues);
         } else {
           // first run after the upgrade: convert the OLD saved data once
           const oldMembers = localStorage.getItem("members");
@@ -57,21 +68,75 @@ export default function Home() {
     return () => clearTimeout(timer);
   }, []);
 
-  // ---- save on every change (but only AFTER loading finished) -------
+  // ---- check the data BEFORE every save -----------------------------
+  const problems = useMemo(
+    () => validateData(data).filter((i) => i.severity === "error"),
+    [data]
+  );
+
   useEffect(() => {
     if (!loaded) return;
+    if (problems.length > 0) return; // never overwrite good saved data with bad data
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
     } catch {
       // storage full or blocked: ignore
     }
-  }, [data, loaded]);
+  }, [data, loaded, problems]);
 
   const memberCount = data.persons.length;
   const relationCount = data.parentLinks.length + data.spouseLinks.length;
 
   const navClass = (tab: string) =>
     activeTab === tab ? "text-blue-600 font-bold" : "text-gray-500";
+
+  // ---- backup / restore ---------------------------------------------
+  function handleDownloadBackup() {
+    try {
+      const text = exportBackup(data);
+      const blob = new Blob([text], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `namvamsam-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setBackupMsg({ ok: true, text: `Backup of ${memberCount} members downloaded.` });
+    } catch {
+      setBackupMsg({ ok: false, text: "Could not create the backup file." });
+    }
+  }
+
+  function handleRestoreFile(file: File) {
+    const reader = new FileReader();
+    reader.onerror = () =>
+      setBackupMsg({ ok: false, text: "Could not read that file." });
+    reader.onload = () => {
+      const result = parseBackup(String(reader.result ?? ""));
+      if (!result.ok) {
+        setBackupMsg({ ok: false, text: result.error });
+        return;
+      }
+      const confirmed = window.confirm(
+        `Replace your current family (${memberCount} members) with the backup (${result.members} members, ${result.relations} relations)?\n\nYou can undo this right after.`
+      );
+      if (!confirmed) return;
+
+      setUndoData(data);
+      setData(result.data);
+      setBackupMsg({
+        ok: true,
+        text:
+          `Restored ${result.members} members.` +
+          (result.issues.length > 0
+            ? ` ${result.issues.length} invalid link(s) in the file were skipped.`
+            : ""),
+      });
+    };
+    reader.readAsText(file);
+  }
 
   return (
     <>
@@ -102,6 +167,36 @@ export default function Home() {
             <div className="text-sm text-gray-500">Relations</div>
           </div>
         </div>
+
+        {problems.length > 0 && (
+          <div
+            role="alert"
+            className="mt-4 w-full max-w-2xl bg-red-100 border border-red-400 text-red-800 rounded-xl p-3 text-sm"
+          >
+            <strong>Problem found - saving is paused.</strong> {problems[0].message}{" "}
+            Download a backup from Settings, then undo your last change.
+          </div>
+        )}
+
+        {loadNotice.length > 0 && (
+          <div className="mt-4 w-full max-w-2xl bg-yellow-100 border border-yellow-400 text-yellow-900 rounded-xl p-3 text-sm">
+            <div className="flex justify-between gap-2">
+              <strong>Some saved data was repaired when loading:</strong>
+              <button
+                onClick={() => setLoadNotice([])}
+                className="font-bold"
+                aria-label="Dismiss"
+              >
+                ✕
+              </button>
+            </div>
+            <ul className="list-disc ml-5">
+              {loadNotice.slice(0, 5).map((m, i) => (
+                <li key={i}>{m}</li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <div className="mt-4 w-full">
           {activeTab === "home" && <HomePage membersCount={memberCount} />}
@@ -167,7 +262,7 @@ export default function Home() {
             ))}
 
           {activeTab === "settings" && (
-            <div className="text-center mt-6">
+            <div className="text-center mt-6 max-w-md mx-auto">
               <h2 className="text-xl font-bold">Settings</h2>
 
               <button
@@ -179,10 +274,65 @@ export default function Home() {
                   : "⚙️ Show Advanced Tools"}
               </button>
 
+              <div className="mt-6 bg-white rounded-xl shadow p-4">
+                <h3 className="font-bold mb-1">Backup &amp; Restore</h3>
+                <p className="text-sm text-gray-500 mb-3">
+                  Save your whole family in one file you can keep safe, and load
+                  it back any time.
+                </p>
+
+                <button
+                  onClick={handleDownloadBackup}
+                  disabled={memberCount === 0}
+                  className="bg-blue-700 disabled:bg-gray-400 text-white px-5 py-3 rounded-xl shadow w-full"
+                >
+                  ⬇️ Download Backup
+                </button>
+
+                <label className="mt-3 block bg-green-700 text-white px-5 py-3 rounded-xl shadow cursor-pointer">
+                  ⬆️ Restore From Backup
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    aria-label="Restore backup file"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) handleRestoreFile(file);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+
+                {undoData && (
+                  <button
+                    onClick={() => {
+                      setData(undoData);
+                      setUndoData(null);
+                      setBackupMsg({ ok: true, text: "Restore undone." });
+                    }}
+                    className="mt-3 bg-yellow-600 text-white px-5 py-2 rounded-xl shadow w-full"
+                  >
+                    ↩️ Undo Restore
+                  </button>
+                )}
+
+                {backupMsg && (
+                  <p
+                    role="status"
+                    className={`mt-3 text-sm ${backupMsg.ok ? "text-green-700" : "text-red-600"}`}
+                  >
+                    {backupMsg.text}
+                  </p>
+                )}
+              </div>
+
               <div>
                 <button
                   onClick={() => {
-                    const confirmed = window.confirm("Delete all family data?");
+                    const confirmed = window.confirm(
+                      "Delete all family data? Tip: download a backup first."
+                    );
                     if (!confirmed) return;
 
                     try {
@@ -193,6 +343,7 @@ export default function Home() {
                       // ignore
                     }
 
+                    setUndoData(data);
                     setData(createEmptyFamilyData());
                     setActiveTab("family");
                   }}
